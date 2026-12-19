@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Person by person{% endblock %}
+{% set when = 'Yesterday' if day == yesterday else ('Today' if day == today else day_label(day, '%a %-d %b')) %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>{{ greeting() }}, {{ user.display_name.split(' ')[0] }}</h1>
+    <p>{{ day_label(day) }}</p>
+  </div>
+  <div class="filters">
+    <div class="tabs"><a href="/admin?day={{ day }}">All</a><a href="/admin/people?day={{ day }}" class="on">Person by person</a></div>
+    <div class="tabs">
+      <a href="/admin/people?day={{ yesterday }}" class="{{ 'on' if day == yesterday }}">Yesterday</a>
+      <a href="/admin/people?day={{ today }}" class="{{ 'on' if day == today }}">Today so far</a>
+    </div>
+  </div>
+</div>
+
+{% if sync_error %}<div class="alert">Todoist could not be read: {{ sync_error }}. The numbers below may be old.</div>{% endif %}
+{% if not synced %}<div class="notice">Todoist has not been read yet. It happens every 5 minutes.</div>{% endif %}
+
+<div class="card pad headline">
+  {% if miss %}
+    <div class="big-line"><b class="t-late">{{ miss|length }} task{{ 's' if miss|length != 1 }}</b> {{ 'were' if miss|length != 1 else 'was' }} missed {{ when|lower if when in ('Yesterday','Today') else 'on ' ~ when }}, by <b>{{ who_missed }} {{ 'people' if who_missed != 1 else 'person' }}</b>.</div>
+  {% else %}
+    <div class="big-line"><b class="t-ok">Nothing was missed</b> {{ when|lower if when in ('Yesterday','Today') else 'on ' ~ when }}.</div>
+  {% endif %}
+  <div class="small-line">{{ done_total }} task{{ 's' if done_total != 1 }} completed. {% if overdue_total %}<a href="/admin/tasks?show=overdue">{{ overdue_total }} tasks are late right now</a>, from any day.{% else %}Nothing is late right now.{% endif %}</div>
+</div>
+
+<div class="sec-title">People</div>
+<div class="people-grid">
+  {% for p in people %}
+  <a class="card pcard {{ p.level }}" href="/admin/team/{{ p.uid }}">
+    <div class="pcard-top">
+      <span class="av t{{ tone(p.name) }}">{{ initials(p.name) }}</span>
+      <div class="pcard-name">{{ p.name }}</div>
+      <span class="chip {{ p.level }}">{{ p.label }}</span>
+    </div>
+    <div class="pcard-nums">
+      <div><b class="{{ 't-late' if p.missed }}">{{ p.missed }}</b><span>missed {{ when|lower if when in ('Yesterday','Today') else '' }}</span></div>
+      <div><b class="{{ 't-late' if p.late_now }}">{{ p.late_now }}</b><span>late now</span></div>
+      <div><b>{{ (p.month_pct ~ '%') if p.month_pct is not none else '–' }}</b><span>on time this month</span></div>
+    </div>
+  </a>
+  {% endfor %}
+</div>
+
+<div class="card" style="margin-top:22px">
+  <div class="sec-head">{{ icon('alert') }}<h2>What was missed {{ when|lower if when in ('Yesterday','Today') else 'on ' ~ when }}</h2>{% if miss %}<span class="pill">{{ miss|length }}</span>{% endif %}</div>
+  {% if miss %}
+  <div class="rows">
+    {% for m in miss[:15] %}
+    {% set n = names.get(m.responsible_uid, 'Not assigned') if m.responsible_uid else 'Not assigned' %}
+    <a class="row" href="https://app.todoist.com/app/task/{{ m.task_id }}" target="_blank" rel="noopener" style="color:inherit;text-decoration:none">
+      <div class="av t{{ tone(n) }}">{{ initials(n) }}</div>
+      <div><div class="who">{{ m.content }}</div><div class="line2">{{ n }}{% if m.project_id in projects %} · {{ projects[m.project_id].name }}{% endif %}</div></div>
+      <div class="side-r">{% if m.outcome == 'open' %}<span class="chip late">Still not done</span>{% elif m.outcome == 'done_late' %}<span class="chip warn">Done late</span>{% elif m.outcome == 'moved' %}<span class="chip grey">Date pushed</span>{% else %}<span class="chip grey">Deleted</span>{% endif %}</div>
+    </a>
+    {% endfor %}
+  </div>
+  {% if miss|length > 15 %}<div class="pad small"><a href="/admin/day?day={{ day }}">See all {{ miss|length }}</a></div>{% endif %}
+  {% else %}<div class="empty">Everyone finished what was due.</div>{% endif %}
+</div>
+<p class="small mut">Everything here comes from Todoist. <a href="/admin?day={{ day }}">Full daily report for this day</a> · tap a person for their month.</p>
+{% endblock %}

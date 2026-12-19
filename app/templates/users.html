@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Logins{% endblock %}
+{% block main %}
+<div class="head"><div><h1>Logins</h1><p>Admins open the monitoring dashboard. Team members open their own scorecard page.</p></div></div>
+{% if is_open %}<div class="notice">Open access is on: logins with no password open by picking a name. Switch it off in <a href="/admin/settings">Settings</a> once everyone has a password.</div>{% endif %}
+<details class="add"><summary class="btn">Create a login</summary>
+  <div class="card pad"><form method="post" action="/admin/users">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="form-row">
+      <div><label>Username</label><input type="text" name="username" placeholder="mohanapriya" autocapitalize="none" required></div>
+      <div><label>Team member</label><select name="person_id"><option value="">Not linked</option>{% for p in people %}<option value="{{ p.id }}">{{ p.name }}</option>{% endfor %}</select></div>
+      <div><label>Display name (optional)</label><input type="text" name="display_name" placeholder="Taken from the member"></div>
+      <div><label>Access</label><select name="role"><option value="employee">Employee: own scorecard</option><option value="admin">Admin: everything</option></select></div>
+      <div><label>Password (optional)</label><input type="password" name="password" autocomplete="new-password" placeholder="Empty = they create one"></div>
+    </div>
+    <button class="btn" style="margin-top:14px">Create login</button>
+  </form></div>
+</details>
+<div class="card"><div class="tbl-wrap"><table>
+  <thead><tr><th>Login</th><th>Access</th><th>Password</th><th class="hide-sm">Team member</th><th class="hide-sm">Last sign in</th><th></th></tr></thead>
+  <tbody>
+  {% for u in rows %}
+  <tr style="{{ 'opacity:.55' if not u.active }}">
+    <td><b>{{ u.username }}</b><br><span class="small mut">{{ u.display_name }}{% if not u.active %} · switched off{% endif %}</span></td>
+    <td><span class="chip {{ 'brand' if u.role == 'admin' else 'grey' }}">{{ 'Admin' if u.role == 'admin' else 'Employee' }}</span></td>
+    <td>{% if u.pw_hash %}<span class="chip ok">Set</span>{% else %}<span class="chip warn">None, opens freely</span>{% endif %}</td>
+    <td class="hide-sm">
+      <form method="post" action="/admin/users/{{ u.id }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="link">
+        <select name="person_id" onchange="this.form.submit()" aria-label="Linked member"><option value="">Not linked</option>{% for p in people %}<option value="{{ p.id }}" {{ 'selected' if p.id == u.person_id }}>{{ p.name }}</option>{% endfor %}</select></form>
+    </td>
+    <td class="hide-sm mut small">{{ ist(u.last_login_at) if u.last_login_at else 'Never' }}</td>
+    <td class="r">
+      <details class="edit"><summary>{{ 'Change password' if u.pw_hash else 'Set password' }}</summary>
+        <form method="post" action="/admin/users/{{ u.id }}" style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="setpw">
+          <input type="password" name="password" autocomplete="new-password" placeholder="New password" minlength="10" required style="width:180px">
+          <button class="btn sm">Save</button>
+        </form>
+      </details>
+      <form method="post" action="/admin/users/{{ u.id }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}">
+        {% if u.pw_hash %}<button class="btn sm ghost" name="action" value="clearpw" title="Remove the password so it opens freely again">Remove password</button>{% endif %}
+        {% if u.id != user.id %}
+        <button class="btn sm ghost" name="action" value="role">{{ 'Make employee' if u.role == 'admin' else 'Make admin' }}</button>
+        <button class="btn sm {{ 'danger' if u.active else '' }}" name="action" value="toggle">{{ 'Switch off' if u.active else 'Switch on' }}</button>
+        {% endif %}
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table></div></div>
+{% endblock %}

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}{{ names.get(uid, uid) }}{% endblock %}
+{% macro proj(pid) %}{% if pid in projects %}<br><span class="small mut">{{ projects[pid].name }}</span>{% endif %}{% endmacro %}
+{% macro task(id, text) %}<a href="https://app.todoist.com/app/task/{{ id }}" target="_blank" rel="noopener" style="color:inherit"><b>{{ text }}</b></a>{% endmacro %}
+{% block main %}
+{% set n = names.get(uid, uid) %}
+<div class="head">
+  <div style="display:flex;gap:14px;align-items:center">
+    <span class="av t{{ tone(n) }}" style="width:48px;height:48px;font-size:16px;border-radius:12px">{{ initials(n) }}</span>
+    <div><h1>{{ n }}</h1><p>{{ month_label(month) }} in Todoist{% if hidden %} · hidden from team lists{% endif %}</p></div>
+  </div>
+  <div class="filters">
+    <form method="get" class="inline"><input type="month" name="month" value="{{ month }}" max="{{ today[:7] }}" onchange="this.form.submit()" aria-label="Month"></form>
+    <form method="post" action="/admin/team/{{ uid }}/hide" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn sm ghost">{{ 'Show in team lists' if hidden else 'Hide from team lists' }}</button></form>
+  </div>
+</div>
+
+<div class="grid g4">
+  <div class="card stat"><div class="big">{{ s.given if s else 0 }}</div><div class="lbl">Assigned</div><div class="sub">new tasks this month</div></div>
+  <div class="card stat"><div class="big ok">{{ s.done if s else 0 }}</div><div class="lbl">Completed</div><div class="sub">{{ s.late if s else 0 }} after the due time</div></div>
+  <div class="card stat"><div class="big {{ 'late' if s and s.missed }}">{{ s.missed if s else 0 }}</div><div class="lbl">Missed</div><div class="sub">{{ s.missed_open if s else 0 }} still not done</div></div>
+  <div class="card stat"><div class="big">{{ (s.on_time_pct ~ '%') if s and s.on_time_pct is not none else '–' }}</div><div class="lbl">On time</div><div class="sub">of tasks due this month</div></div>
+</div>
+
+<div class="card">
+  <div class="sec-head">{{ icon('card') }}<h2>Day by day</h2><span class="hint"><span style="color:var(--brand)">■</span> completed · <span style="color:#f39b9b">■</span> missed</span></div>
+  <div class="bars">
+    {% for d in days %}
+      <a class="col" href="/admin/day?day={{ d.day }}" title="{{ day_label(d.day, '%-d %b') }}: {{ d.done }} completed, {{ d.missed }} missed" style="text-decoration:none">
+        <div class="up">{% if d.done %}<i style="height:{{ (100 * d.done / peak)|round }}%"></i>{% endif %}</div>
+        <div class="down">{% if d.missed %}<i style="height:{{ (100 * d.missed / peak)|round }}%"></i>{% endif %}</div>
+      </a>
+    {% endfor %}
+  </div>
+  <div class="bars-x">{% for d in days %}<span style="flex:1;text-align:center;font-size:11px;color:var(--mut)">{{ d.label if loop.first or loop.last or d.label|int % 5 == 0 else '' }}</span>{% endfor %}</div>
+</div>
+
+{% if overdue %}
+<div class="card">
+  <div class="sec-head">{{ icon('alert') }}<h2>Overdue right now</h2><span class="pill">{{ overdue|length }}</span></div>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Task</th><th class="hide-sm">Assigned</th><th>Due</th><th>Late by</th></tr></thead>
+    <tbody>{% for m in overdue %}<tr><td>{{ task(m.task_id, m.content) }}{{ proj(m.project_id) }}</td><td class="hide-sm small nowrap">{{ ist(m.assigned_at) if m.assigned_at else '–' }}{% if m.assigned_by_uid and names.get(m.assigned_by_uid) and m.assigned_by_uid != uid %}<br><span class="mut">by {{ names.get(m.assigned_by_uid) }}</span>{% endif %}</td><td class="small nowrap">{{ due_text(m) }}</td><td><span class="chip late">{{ late_by(m.due_end) }}</span></td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="sec-head">{{ icon('alert') }}<h2>Missed in {{ month_label(month) }}</h2><span class="pill">{{ miss|length }}</span></div>
+  {% if miss %}
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Task</th><th>Due</th><th>What happened</th></tr></thead>
+    <tbody>{% for m in miss %}<tr><td>{{ task(m.task_id, m.content) }}{% if m.recurring %} <span class="chip grey">repeats</span>{% endif %}{{ proj(m.project_id) }}</td><td class="small nowrap">{{ due_text(m) }}</td>
+      <td>{% if m.outcome == 'open' %}<span class="chip late">Still not done</span>{% elif m.outcome == 'done_late' %}<span class="chip warn">Done {{ ist(m.outcome_at) }}</span>{% elif m.outcome == 'moved' %}<span class="chip grey">Date moved after it passed</span>{% else %}<span class="chip grey">Deleted</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">Nothing missed this month.</div>{% endif %}
+</div>
+
+<div class="card">
+  <div class="sec-head">{{ icon('list') }}<h2>Completed in {{ month_label(month) }}</h2><span class="pill">{{ done|length }}</span></div>
+  {% if done %}
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Task</th><th>Ticked</th><th class="hide-sm">Due</th><th></th></tr></thead>
+    <tbody>{% for c in done %}<tr><td>{{ task(c.task_id, c.content) }}{{ proj(c.project_id) }}{% if c.by_uid and c.by_uid != uid %}<div class="small mut">ticked by {{ names.get(c.by_uid, '?') }}</div>{% endif %}</td>
+      <td class="small nowrap">{{ ist(c.at) }}</td><td class="small nowrap hide-sm">{{ due_text(c.due_end) or '–' }}</td>
+      <td>{% if c.on_time == 1 %}<span class="chip ok">On time</span>{% elif c.on_time == 0 %}<span class="chip warn">Late</span>{% endif %}{% if c.via == 'script' %} <span class="chip grey" title="Ticked by a script or bot">script</span>{% endif %}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% else %}<div class="empty">Nothing completed this month yet.</div>{% endif %}
+</div>
+
+{% if coming %}
+<div class="card">
+  <div class="sec-head">{{ icon('clock') }}<h2>Coming up</h2><span class="pill">{{ coming|length }}</span><span class="hint">open, not late yet</span></div>
+  <div class="tbl-wrap"><table>
+    <thead><tr><th>Task</th><th class="hide-sm">Assigned</th><th>Due</th></tr></thead>
+    <tbody>{% for t in coming[:40] %}<tr><td>{{ task(t.id, t.content) }}{{ proj(t.project_id) }}</td><td class="hide-sm small nowrap">{{ ist(t.assigned_at) if t.assigned_at else '–' }}</td><td class="small nowrap">{{ due_text(t) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+{% endif %}
+{% endblock %}

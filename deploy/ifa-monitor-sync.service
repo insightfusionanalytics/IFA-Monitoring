@@ -1,0 +1,20 @@
+[Unit]
+Description=IFA monitoring: read Todoist, then send the daily Telegram report when it is due
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ifa-monitor
+Group=ifa-monitor
+WorkingDirectory=/opt/ifa-monitor/code
+EnvironmentFile=/etc/ifa-monitor.env
+ExecStart=/opt/ifa-monitor/venv/bin/python -m app.todoist run
+MemoryMax=300M
+CPUQuota=50%
+Nice=10
+TimeoutStartSec=600
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/ifa-monitor/data
