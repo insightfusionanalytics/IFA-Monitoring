@@ -6,6 +6,7 @@ import json, os, re, sqlite3, time, urllib.request, urllib.error, urllib.parse
 from datetime import datetime, timedelta, timezone
 from common import db, run, now_iso, MONITOR_START
 from rules import t, iso, hrs, mid, is_team, team_names, no_reply_needed, AGENT_DB, IST
+import bp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TOKEN = os.environ.get("TODOIST_API_TOKEN", "")
@@ -49,12 +50,15 @@ CHECKS = {   # number: (area, the miss, whose miss)
     22: ("Upwork", "A new Upwork lead (room) is not in the CRM", "Keeps the CRM"),
     23: ("Todoist", "A due date was changed (old date, new date, who)", "Whoever changed it"),
     24: ("Todoist", "A card due today or earlier and not done had its date moved", "Whoever changed it"),
-    25: ("Todoist", "A comment with a question or @mention got no real answer", "Person tagged, else card owner"),
+    25: ("Todoist", "A person tagged in a comment did not answer within 24 h", "Person tagged"),
     26: ("Todoist", "A card has sat in In Review too long", "Whoever assigned it"),
     107: ("Todoist (rule 7)", "A card is past its due date or deadline (counts every day)", "Card owner"),
     119: ("Todoist (rule 19)", "A card has no owner or no due date", "Whoever added it"),
 }
-LABEL = lambda no: f"Rule {no - 100}" if no > 100 else str(no)
+LABEL = lambda no: bp.LABEL(no) if no > bp.BP else f"Rule {no - 100}" if no > 100 else str(no)
+BP_CHECKS = {bp.BP + n: v for n, v in bp.CHECKS.items()}
+SETTINGS.update(bp.ROLE_SETTINGS)
+SETTINGS["ai_mode"] = ("preview", "AI checks: off, preview (runs once a day, shown on the AI tab, not counted) or on (counted). Switch on after Anmol approves the cost")
 STAGE1 = [n for n in range(1, 31) if n not in (1, 2, 6, 7, 8)]
 NOT_LIVE = {3: "Set aside: Calendly and Google Calendar are not connected yet.", 9: "Set aside: Calendly, Zoom and Google Calendar are not connected yet.", 12: "Set aside: Google Calendar and Zoom are not connected yet.", 20: "Needs Upwork access to invitations and offers; the Upwork agent does not read them yet.", 21: "Set aside: Gmail is not connected yet.", 27: "Set aside: Zoom is not connected yet.", 28: "Set aside: Zoom is not connected yet.", 29: "Set aside: Google Calendar and Calendly are not connected yet.", 30: "Set aside: Google Calendar and Calendly are not connected yet.", 1: "Stage 2 (AI): off until Anmol approves the cost.", 2: "Stage 2 (AI): off until Anmol approves the cost.", 6: "Stage 2 (AI): off until Anmol approves the cost.", 7: "Stage 2 (AI): off until Anmol approves the cost.", 8: "Stage 2 (AI): off until Anmol approves the cost."}
 LATER = {20: "Upwork: invitation or offer not answered (needs Upwork API access to offers and invitations; the agent does not read them)",
@@ -186,8 +190,9 @@ def load(con, S):
     crm = c.boards.get("CRM Workflow")
     sec = dict(con.execute("SELECT id, name FROM td_sections WHERE project_id=?", (crm,)).fetchall())
     c.cards = []
-    for r in con.execute("SELECT * FROM td_items WHERE project_id=? AND is_deleted=0 AND checked=0 AND parent_id IS NULL", (crm,)):
-        r = dict(r); sname = sec.get(r["section_id"], "")
+    for r in load_items(con, "project_id=? AND is_deleted=0 AND checked=0 AND parent_id IS NULL", (crm,)).values():
+        if r["checked"]: continue
+        sname = sec.get(r["section_id"], "")
         if (r["content"] or "").startswith("*") or re.search(r"reference|recurring", sname, re.I): continue
         r["section"] = sname
         r["stage"] = ("active" if re.search(r"active", sname, re.I) else
@@ -261,8 +266,8 @@ def silent_check(con, c, plat, place, msgs, names, owner, extra=None):
     last = max(ours) if ours else t(MONITOR_START + "T00:00:00")
     if hrs(c.now, last) < days * 24: return None
     board = CLIENT_BOARDS.get(client_name(place)); pid = c.boards.get(board) if board else None
-    if pid and con.execute("SELECT 1 FROM td_items WHERE project_id=? AND checked=0 AND is_deleted=0 AND substr(due_date,1,10)>=?",
-                           (pid, c.today)).fetchone():
+    if pid and any(not i["checked"] and not i["is_deleted"] and (i["due_date"] or "")[:10] >= c.today
+                   for i in load_items(con, "project_id=?", (pid,)).values()):
         return None
     return M(11, plat, place, (place, iso(last)), f"Nothing from us for {int(hrs(c.now, last) // 24)} days" if ours else "Nothing from us since before 1 Dec",
              (f"Our last message {fmt(last)} IST" if ours else "No message from us since 1 Dec")
@@ -293,9 +298,11 @@ def person_extra(con, c, key, msgs):
 def chat_checks(con, c, names, out, counted):
     tg = [(str(r[0]), r[1]) for r in con.execute("SELECT key, name FROM places WHERE platform='telegram' AND COALESCE(kind,auto_kind)='client'")]
     proj = [("whatsapp", k, n) for k, n in c.chats["Project checks"]] + [("telegram", k, n) for k, n in tg]
+    c.project_and_sales = []
     for plat, key, name in proj:
         msgs = wa_msgs(con, key) if plat == "whatsapp" else [(t(r[0]), r[1], r[2], False, bool(r[3])) for r in con.execute(
             "SELECT time, from_name, text, is_bot FROM tg_messages WHERE chat_id=? AND time>=? ORDER BY time", (key, MONITOR_START))]
+        c.project_and_sales.append((plat, key, name, msgs))
         o = owner_of(c, name, key if plat == "whatsapp" else None)
         extra = person_extra(con, c, key, msgs) if plat == "whatsapp" and not key.endswith("@g.us") else None
         for m in (reply_check(c, 10, plat, name, msgs, names, o, extra=extra), silent_check(con, c, plat, name, msgs, names, o, extra),
@@ -305,6 +312,7 @@ def chat_checks(con, c, names, out, counted):
     new = {k for k, _ in c.new_chats}
     for key, name in sales:
         msgs = wa_msgs(con, key)
+        if key not in new: c.project_and_sales.append(("whatsapp", key, name, msgs))
         m = reply_check(c, 5, "whatsapp", name, msgs, names, owner_of(c, name, key),
                         note=" (chat not sorted yet: sales rules apply)" if key in new else "",
                         extra=person_extra(con, c, key, msgs) if not key.endswith("@g.us") else None)
@@ -326,11 +334,13 @@ def upwork(con, c, names, out, counted):
     for room, ts, sender, text, me in a.execute("SELECT room_id, created_at, sender, text, is_own FROM messages WHERE created_at>=? ORDER BY room_id, created_at", (MONITOR_START,)):
         by.setdefault(room, []).append((t(ts), sender, text, bool(me), False))
     client_rooms = []
+    c.hiring_rooms = set()
     for room, info in rooms.items():
         cat, kind = cats.get(room, (None, None))
         hiring = cat == "Hiring" or kind in ("hiring", "not_ifa") or (info["stage"] or "") in ("New applicant", "Interview scheduled")
         info["hiring"] = hiring
-        if hiring: continue
+        if hiring:
+            c.hiring_rooms.add(room); continue
         client_rooms.append(room)
         if room in by:
             m = reply_check(c, 19, "upwork", info["name"], by[room], names, owner_of(c, info["name"]),
@@ -423,10 +433,25 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
     counted[22] = (n22, "Upwork rooms opened since 1 Dec (invitations and offers need extra access)")
 
 # ---------------------------------------------------------------- Todoist
+DONE_SECTION = re.compile(r"^\W*(completed?|done)\W*$", re.I)
+
+def done_sections(con):
+    """Sections that mean the card is done: a card moved to a Completed column counts as completed (meeting 22 Dec)."""
+    return {r[0] for r in con.execute("SELECT id, name FROM td_sections") if DONE_SECTION.match(r[1] or "")}
+
+def load_items(con, where, args):
+    done = done_sections(con)
+    items = {}
+    for r in con.execute(f"SELECT * FROM td_items WHERE {where}", args):
+        r = dict(r)
+        if r["section_id"] in done: r["checked"] = 1
+        items[r["id"]] = r
+    return items
+
 def todoist_checks(con, c, out, counted):
     pids = list(c.boards.values()); pname = {v: k for k, v in c.boards.items()}
     ph = ",".join("?" * len(pids))
-    items = {r["id"]: dict(r) for r in con.execute(f"SELECT * FROM td_items WHERE project_id IN ({ph})", pids)}
+    items = load_items(con, f"project_id IN ({ph})", pids)
     review = {r[0] for r in con.execute(f"SELECT id FROM td_sections WHERE is_deleted=0 AND project_id IN ({ph}) "
                                         "AND lower(name) LIKE '%review%' AND lower(name) NOT LIKE '%to review%'", pids)}
     skip_sec = {r[0] for r in con.execute(f"SELECT id FROM td_sections WHERE project_id IN ({ph}) AND (lower(name) LIKE '%reference%' "
@@ -464,7 +489,7 @@ def todoist_checks(con, c, out, counted):
         for i, n in enumerate(ns):
             body = n["content"] or ""
             tags = re.findall(r"\[([^\]]+)\]\(todoist-mention://", body)
-            if not re.search(r"\?(\s|$)", re.sub(r"https?://\S+", "", body)) and not tags and not re.search(r"(^|\s)@\w", body): continue
+            if not tags and not re.search(r"(^|\s)@[A-Za-z]", body): continue          # only a tagged person must answer (meeting 22 Dec)
             asked += 1
             if hrs(c.now, t(n["posted_at"])) < clim: continue
             if any(len(re.findall(r"\w+", m["content"] or "")) > 3 and (m["posted_uid"] != n["posted_uid"] or str(m["posted_uid"]) == SHARED_UID)
@@ -476,7 +501,7 @@ def todoist_checks(con, c, out, counted):
             out.append(M(25, "todoist", pname.get(it.get("project_id"), ""), (n["id"],), f"Comment not answered: {it.get('content') or '?'}",
                          f"Comment by {who(c, n['posted_uid'])} on {fmt(t(n['posted_at']))} IST; no real answer since",
                          owner, n["posted_at"], link(item_id), re.sub(r"\(todoist-mention://[^)]*\)", "", body)))
-    counted[25] = (len(rows), f"{len(rows)} comments read; {asked} asked something or tagged someone")
+    counted[25] = (len(rows), f"{len(rows)} comments read; {asked} tagged someone")
     # 26: In Review too long
     rlim = float(c.S["review_hours"]); n26 = 0
     for it in items.values():
@@ -623,6 +648,31 @@ def main():
         up_rooms = upwork(con, c, names, out, counted)
         crm_checks(con, c, out, counted, proj, sales, up_rooms)
         todoist_checks(con, c, out, counted)
+        c.owner_of = lambda name, key=None: owner_of(c, name, key)
+        c.client_boards_lower = {k.lower() for k in CLIENT_BOARDS}
+        c.hiring_chats = [(k, n, wa_msgs(con, k)) for k, n in con.execute(
+            "SELECT key, name FROM places WHERE platform='whatsapp' AND category IN ('Hiring','Hackathon')").fetchall()]
+        c.hiring_chats = [x for x in c.hiring_chats if x[2]]
+        bp.run(con, c, M, out, counted, names)
+        # group B: the AI checks (once a day; preview until switched on)
+        def rows_for(client):
+            board = CLIENT_BOARDS.get(client)
+            pids = [p for p in (c.boards.get(board) if board else None, c.boards.get("CRM Workflow")) if p]
+            out_ = []
+            for p in pids:
+                for it in load_items(con, "project_id=? AND is_deleted=0", (p,)).values():
+                    if p == c.boards.get("CRM Workflow") and client not in (it["content"] or "").lower(): continue
+                    out_.append(it)
+            return out_
+        c.card_rows_for_client = rows_for
+        c.cards_for_client = lambda client: [it["content"] for it in rows_for(client) if not it["checked"]]
+        import ai_v1
+        try:
+            ai_note = ai_v1.run_ai(con, c)
+        except Exception as e:
+            ai_note = f"AI run failed: {str(e)[:80]}"
+        con.commit()
+        ai_v1.judge(con, c, M, out)
         categorise(con, c, up_rooms)
         dedupe(out)
         last = con.execute("SELECT v FROM state WHERE k='v1_cost_at'").fetchone()
@@ -645,7 +695,7 @@ def main():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))
         con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('v1_missing_chats',?)", (json.dumps(c.missing),))
         miss = sum(1 for x in out if x["kind"] == "miss" and not x["dup_of"])
-        run(con, "v1", True, f"{miss} misses counted; {sum(1 for x in out if x['kind'] == 'cleanup')} old cards for cleanup; "
+        run(con, "v1", True, f"AI: {ai_note}; {miss} misses counted; {sum(1 for x in out if x['kind'] == 'cleanup')} old cards for cleanup; "
                              f"{sum(1 for x in out if x['check_no'] == 23)} date changes" + (f"; {note}" if note else ""))
     except Exception as e:
         run(con, "v1", False, e); con.commit(); raise

@@ -48,6 +48,9 @@ CREATE TABLE IF NOT EXISTS v1_misses (id TEXT PRIMARY KEY, check_no INTEGER, pla
   owner TEXT, since TEXT, link TEXT, first_seen TEXT, last_seen TEXT, closed_at TEXT);
 CREATE TABLE IF NOT EXISTS v1_settings (k TEXT PRIMARY KEY, v TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS v1_categories (platform TEXT, key TEXT, name TEXT, category TEXT, reason TEXT, PRIMARY KEY (platform, key));
+CREATE TABLE IF NOT EXISTS v1_ai_items (id TEXT PRIMARY KEY, check_no INTEGER, type TEXT, platform TEXT, chat_key TEXT, chat TEXT, client TEXT,
+  quote TEXT, quote_time TEXT, due TEXT, card TEXT, role TEXT, first_seen TEXT, closed_at TEXT, close_reason TEXT);
+CREATE TABLE IF NOT EXISTS v1_ai_log (at TEXT, mode TEXT, calls INTEGER, tokens_in INTEGER, tokens_out INTEGER, chats INTEGER, items INTEGER, dropped INTEGER);
 CREATE TABLE IF NOT EXISTS v1_checked (check_no INTEGER PRIMARY KEY, checked INTEGER, note TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS team (name TEXT PRIMARY KEY, added_by TEXT, added_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS runs (source TEXT PRIMARY KEY, at TEXT, ok INTEGER, detail TEXT);

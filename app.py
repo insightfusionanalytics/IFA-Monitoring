@@ -236,7 +236,7 @@ def misses_page(user, role, tab, catf="all"):
     closed = con.execute("SELECT count(*) FROM v1_misses WHERE closed_at >= ? AND COALESCE(kind,'miss')='miss' AND check_no!=23",
                          ((datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),)).fetchone()[0]
     con.close()
-    allmain = [m for no in v1.CHECKS if no != 23 for m in d.counted(no)]
+    allmain = [m for no in list(v1.CHECKS) + list(v1.BP_CHECKS) if no != 23 for m in d.counted(no) if m["platform"] in PLAT]
     for m in allmain: m["category"] = getcat(m)
     back = [m for m in d.rows if m.get("kind") == "cleanup"]
     for m in back: m["category"] = getcat(m)
@@ -311,7 +311,7 @@ def v1_data():
                             ((m.get("kind") or "miss") == "miss" or (no == 23 and m["since"] >= day_ago))]
     return d
 
-PICON = {"whatsapp": "chat", "telegram": "send", "todoist": "check", "upwork": "brief", "crm": "crm"}
+PICON = {"whatsapp": "chat", "telegram": "send", "todoist": "check", "upwork": "brief", "crm": "crm", "team": "list", "monitor": "eye"}
 GROUPS = [("Client chats", (5, 10, 11, 13)), ("CRM", (4, 14, 15, 16, 17, 18)), ("Upwork", (19, 22)), ("Todoist", (23, 24, 25, 26))]
 REFRESH = [("WhatsApp", "every 30 min, while the IFA WhatsApp Web tab is open in Chrome"), ("Telegram", "every 5 min"),
            ("Todoist", "every 10 min (full read every 6 h, completed tasks hourly)"), ("Upwork", "every 10 min"),
@@ -319,6 +319,8 @@ REFRESH = [("WhatsApp", "every 30 min, while the IFA WhatsApp Web tab is open in
 
 def clean(s):
     return (s or "").replace(" \u2014 ", " - ").replace("\u2014", "-").replace("\u2013", "-").replace("\u201c", "&quot;").replace("\u201d", "&quot;").replace("\u2019", "'")
+
+ROLE_NAME = {"pm": "PM", "founder": "Founder", "hiring": "Hiring owner", "tech": "Tech owner", "owner": "Client's owner"}
 
 def v1_page(user, c):
     d = v1_data(); v1 = d.v1
@@ -329,16 +331,19 @@ def v1_page(user, c):
     faults = "".join(f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}.</div>'
                      for h in d.health)
     back = f'<a class="crumb" href="/v1">← All checks</a>'
-    if c.isdigit() and int(c) in v1.CHECKS:
+    ALL = {**v1.CHECKS, **{k: (v[0], v[1], v[2]) for k, v in v1.BP_CHECKS.items()}}
+    if c.isdigit() and int(c) in ALL:
         no = int(c)
         items = [m for m in d.rows if m["check_no"] == no and (m.get("kind") or "miss") != "cleanup"]
         items.sort(key=lambda m: (bool(m.get("dup_of")), m["since"] or ""))
         if no == 23: items.sort(key=lambda m: m["since"] or "", reverse=True)
         n = len(d.counted(no))
-        body = (f'{back}<div class="card"><div class="sec-head"><h2>{E(v1.LABEL(no))}. {E(v1.CHECKS[no][1])}</h2>'
+        whose = ROLE_NAME.get(ALL[no][2], ALL[no][2])
+        body = (f'{back}<div class="card"><div class="sec-head"><h2>{E(v1.LABEL(no))}. {E(ALL[no][1])}</h2>'
                 f'<span class="pill">{n}</span><span class="hint">{"changed in 24 h" if no == 23 else "counted"}</span></div>'
-                f'<p class="mut small pad">{n} counted. Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}. Whose miss: {E(v1.CHECKS[no][2])}. '
-                f'Area: {E(v1.CHECKS[no][0])}.</p><div class="rows">'
+                f'<p class="mut small pad">{n} counted. Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}. Whose miss: {E(whose)}. '
+                f'Area: {E(ALL[no][0])}.' + (' From the Monitoring Blueprint in Todoist (checklist number ' + str(no - 1000) + ').' if no > 1000 else '')
+                + '</p><div class="rows">'
                 + ("".join(v1_item(m) for m in items) or '<div class="empty">Nothing open.</div>') + '</div></div>')
     elif c.isdigit() and int(c) in v1.NOT_LIVE:
         no = int(c)
@@ -362,6 +367,22 @@ def v1_page(user, c):
                 f'unsorted rooms get the sales rules until confirmed.</p><div class="chips pad">{summ}</div>'
                 f'<div class="tblwrap"><table class="dt"><thead><tr><th>Platform</th><th>Name</th><th>Category</th><th>Basis</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
     elif c == "cost":
+        con = db()
+        ailog = con.execute("SELECT * FROM v1_ai_log ORDER BY at DESC LIMIT 7").fetchall()
+        mode = (con.execute("SELECT v FROM v1_settings WHERE k='ai_mode'").fetchone() or ["preview"])[0]
+        con.close()
+        prev = [m for m in d.rows if m.get("kind") == "ai_preview"]
+        lr = "".join(f'<tr><td>{E(r["at"][:16].replace("T", " "))} UTC</td><td>{E(r["mode"])}</td><td class="r">{r["calls"]}</td>'
+                     f'<td class="r">{(r["tokens_in"] or 0) + (r["tokens_out"] or 0):,}</td><td class="r">{r["chats"]}</td><td class="r">{r["items"]}</td>'
+                     f'<td class="r">{r["dropped"]}</td></tr>' for r in ailog)
+        ai_block = (f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>AI checks: {E(mode)}</h2><span class="pill">{len(prev)}</span>'
+                    f'<span class="hint">{"found, not counted until switched on" if mode != "on" else "counted with the other checks"}</span></div>'
+                    f'<p class="mut small pad">Checks 1, 2, 6, 7 and 8, plus blueprint 41, 365 and 369. Once a day, confirmed client chats only, new messages only, '
+                    f'one call. Every item quotes a real message. Switch on in Settings (ai_mode = on) after Anmol approves.</p>'
+                    + (f'<div class="tblwrap"><table class="dt"><thead><tr><th>Run</th><th>Mode</th><th class="r">Calls</th><th class="r">Tokens</th>'
+                       f'<th class="r">Chats</th><th class="r">Items</th><th class="r">Dropped</th></tr></thead><tbody>{lr}</tbody></table></div>' if lr else
+                       '<p class="pad mut small">No AI run yet: it runs once a day.</p>')
+                    + '<div class="rows">' + "".join(v1_item(m) for m in prev) + '</div></div>')
         x = d.cost
         if not x:
             body = '<div class="card"><div class="empty">Not measured yet.</div></div>'
@@ -373,11 +394,13 @@ def v1_page(user, c):
                     f'<div class="card"><div class="sec-head">{ICON["coin"]}<h2>AI cost test, last 14 days</h2></div>'
                     f'<p class="mut small pad">{E(x["note"])} Stage 2 stays off until Anmol approves it.</p>'
                     f'<div class="tblwrap"><table class="dt"><thead><tr><th>Day</th><th class="r">Messages kept</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
+        body = ai_block + body
     elif c == "settings":
         rows = "".join(f'<div class="srow"><label for="s_{E(s["k"])}">{E(s["note"])}</label><input id="s_{E(s["k"])}" type="text" name="{E(s["k"])}" value="{E(s["v"])}"></div>' for s in d.sets)
         ref = "".join(f'<div class="srow ro"><span>{E(k)}</span><span class="mut">{E(v)}</span></div>' for k, v in REFRESH)
         body = (f'<div class="card"><div class="sec-head">{ICON["gear"]}<h2>Settings</h2></div><p class="mut small pad">Limits used by the checks (rule 43). '
-                f'Changes apply on the next run.</p><form method="post" action="/v1/settings" class="sform">{rows}<div class="sact"><button class="btn">Save changes</button></div></form></div>'
+                f'Changes apply on the next run.</p><form method="post" action="/v1/settings" class="sform">{rows}'
+                f'<div class="srow"><label for="s_reason">Reason for the change (required)</label><input id="s_reason" type="text" name="reason" required></div><div class="sact"><button class="btn">Save changes</button></div></form></div>'
                 f'<div class="card"><div class="sec-head">{ICON["refresh"]}<h2>Data refresh</h2></div>{ref}</div>')
     else:
         live = [no for no in v1.CHECKS if no < 100]
@@ -395,14 +418,25 @@ def v1_page(user, c):
             groups += (f'<div class="card"><div class="sec-head"><h2>{E(g)}</h2><span class="pill">{sum(len(d.counted(n)) for n in nos if n != 23 and n < 100)}</span></div>'
                        f'<div class="rows">' + "".join(crow(n) for n in nos if n < 100) + '</div></div>')
         rules = "".join(crow(n, "row rule") for n in v1.CHECKS if n > 100)
+        def brow(no):
+            n = len(d.counted(no)); area, what, rl = v1.BP_CHECKS[no]
+            return (f'<a class="row bp" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
+                    f'<div><div class="who"><span>{E(what)}</span></div><div class="line2">{E(area)} · whose miss: {E(ROLE_NAME.get(rl, rl))}</div>'
+                    f'<div class="line2 small">Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}</div></div>'
+                    f'<div class="side-r"><span class="chip {"late" if n else "grey"}">{n} counted</span></div></a>')
+        bp_n = sum(len(d.counted(no)) for no in v1.BP_CHECKS)
+        bps = "".join(brow(n) for n in v1.BP_CHECKS)
         notlive = "".join(f'<a class="nl" href="/v1?c={no}"><span class="chip grey">{no}</span>{E(v1.NOT_LIVE[no])}</a>' for no in sorted(v1.NOT_LIVE))
         body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below; each repeats daily", "late" if total else "")
                 + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
-                + stat(rules_n, "Todoist rule misses", "rules 7 and 19, counted on the home page too")
+                + stat(rules_n + bp_n, "Rule and blueprint misses", "rules 7 and 19 and the blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
-                f'<p class="mut small">Not done on the home page = {total} check misses + {rules_n} Todoist rule misses (rules 7 and 19 are different from '
-                f'the 30 checks, so they are shown on their own below).</p>'
+                f'<p class="mut small">The 30 V1 checks are counted on their own. Todoist rules 7 and 19 and the Monitoring Blueprint checks are '
+                f'different from the 30 checks: {rules_n + bp_n} more misses, shown below. The home page counts all of them except team and '
+                f'monitor items, which are only here.</p>'
                 + groups + f'<div class="card"><div class="sec-head"><h2>Todoist rules</h2><span class="pill">{rules_n}</span></div><div class="rows">{rules}</div></div>'
+                f'<div class="card"><div class="sec-head"><h2>Monitoring Blueprint checks</h2><span class="pill">{bp_n}</span>'
+                f'<span class="hint">plain rules on data already read</span></div><div class="rows">{bps}</div></div>'
                 f'<div class="card"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span></div><div class="nlist">{notlive}</div>'
                 + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</div>')
     when = (coverage._t(d.rr["at"]).astimezone(IST).strftime("%d %b, %H:%M") + " IST") if d.rr else "not yet"
@@ -425,6 +459,13 @@ def v1_report():
         for m in items[:30]:
             out.append(f"   - {clean(m['place'])}: {clean(m['title'])} (whose miss: {m['owner']})")
         if len(items) > 30: out.append(f"   … and {len(items) - 30} more on the dashboard")
+    out += ["", "Monitoring Blueprint checks (plain rules):"]
+    for no, (area, what, rl) in v1.BP_CHECKS.items():
+        items = d.counted(no)
+        if not items: continue
+        out.append(f"{v1.LABEL(no)}. {what} [{area}]: {len(items)}")
+        for m in items[:15]:
+            out.append(f"   - {m['place']}: {m['title']} (whose miss: {m['owner']})")
     cl = sum(1 for m in d.rows if m.get("kind") == "cleanup")
     if cl: out += ["", f"Cleanup list (not counted, rule 55): {cl} old cards. https://monitoring.insightfusionanalytics.com/v1?c=cleanup"]
     out += ["", "Dashboard: https://monitoring.insightfusionanalytics.com/v1"]
@@ -711,7 +752,10 @@ class H(BaseHTTPRequestHandler):
                     if k.endswith(("_hours", "_days")) and not re.fullmatch(r"\d+(\.\d+)?", val): continue
                     if k == "switch_on" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val): continue
                     con.execute("UPDATE v1_settings SET v=? WHERE k=?", (val, k))
-            con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "v1 settings", json.dumps({k: f.get(k) for k in v1.SETTINGS})[:400]))
+            if not (f.get("reason") or "").strip():
+                con.close(); return self.redirect("/v1?c=settings")
+            con.execute("INSERT INTO audit(at,username,action,detail) VALUES(datetime('now'),?,?,?)",
+                        (u, "v1 settings", json.dumps({"reason": f.get("reason", "")[:200], **{k: f.get(k) for k in v1.SETTINGS}})[:1500]))
             con.commit(); con.close()
             return self.redirect("/v1?c=settings")
         self.send(403, page("Not allowed", "<p>Not allowed.</p>", u))
