@@ -48,12 +48,14 @@ CHECKS = {   # number: (area, the miss, whose miss)
     18: ("CRM", "Reverse check: a client chat or Upwork room has no card in the CRM", "Keeps the CRM"),
     19: ("Upwork", "A client wrote last and got no reply", "Client's owner"),
     22: ("Upwork", "A new Upwork lead (room) is not in the CRM", "Keeps the CRM"),
-    23: ("Todoist", "A due date was changed (old date, new date, who)", "Whoever changed it"),
-    24: ("Todoist", "A card due today or earlier and not done had its date moved", "Whoever changed it"),
-    25: ("Todoist", "A person tagged in a comment did not answer within 24 h", "Person tagged"),
-    26: ("Todoist", "A card has sat in In Review too long", "Whoever assigned it"),
-    107: ("Todoist (rule 7)", "A card is past its due date or deadline (counts every day)", "Card owner"),
+    23: ("Todoist", "A due date was changed (old date, new date, who)", "Person the card is assigned to (who changed it is shown)"),
+    24: ("Todoist", "A card due today or earlier and not done had its date moved", "Person the card is assigned to (who moved it is shown)"),
+    25: ("Todoist", "A person tagged in a comment did not answer within 24 h (switched off 22 Dec: comments are not used)", "Off"),
+    26: ("Todoist", "A card has sat in In Review too long", "Person the card is assigned to"),
+    107: ("Todoist (rule 7)", "A card is past its due date or deadline (counts every day)", "Person the card is assigned to"),
     119: ("Todoist (rule 19)", "A card has no owner or no due date", "Whoever added it"),
+    31: ("Todoist, projects (new blueprint)", "The weekly meeting with an active client is not scheduled", "Client's owner"),
+    32: ("Upwork (new blueprint)", "A warning about our own Upwork account is not in Todoist the same day", "Anmol"),
 }
 LABEL = lambda no: bp.LABEL(no) if no > bp.BP else f"Rule {no - 100}" if no > 100 else str(no)
 BP_CHECKS = {bp.BP + n: v for n, v in bp.CHECKS.items()}
@@ -203,8 +205,7 @@ def load(con, S):
         r["key"] = client_name(re.sub(r"^\(([^)]*)\).*", r"\1", r["content"] or ""))
         own = re.search(r"^\W*owner\W*:\s*([A-Za-z]+)", desc, re.I | re.M)
         labs = [l[6:] for l in json.loads(r.get("labels") or "[]") if l.lower().startswith("owner-")]
-        r["owner"] = (own.group(1).title() if own else labs[0].title() if labs else
-                      (c.users.get(str(r["responsible_uid"])) if r["responsible_uid"] else None))
+        r["owner"] = c.users.get(str(r["responsible_uid"])) if r["responsible_uid"] and str(r["responsible_uid"]) != SHARED_UID else None
         c.cards.append(r)
     c.card_by_key = {}
     for r in c.cards:
@@ -229,13 +230,7 @@ def who(c, uid):
 def link(i): return f"https://app.todoist.com/app/task/{i}"
 
 def card_owner(c, it):
-    """Whose card it is: 'Owner:' line in the description, an owner- label, then the assignee."""
-    desc = it.get("description") or ""
-    own = re.search(r"^\W*owner\W*:\s*([A-Za-z]+)", desc, re.I | re.M)
-    if own: return own.group(1).title()
-    try: labs = [l[6:] for l in json.loads(it.get("labels") or "[]") if l.lower().startswith("owner-")]
-    except Exception: labs = []
-    if labs: return labs[0].title()
+    """Whose card it is: only the person it is assigned to in Todoist (22 Dec: comments, descriptions and labels are not used)."""
     r = it.get("responsible_uid")
     return c.users.get(str(r)) if r and str(r) != SHARED_UID else None
 
@@ -512,10 +507,11 @@ def todoist_checks(con, c, out, counted):
                          f"Moved by {who(c, e['initiator'])} on {fmt(when)} IST; card still open. Flagged to Anmol.",
                          card_owner(c, it) or who(c, e["initiator"]), iso(when), link(e["item_id"])))
     counted[23] = counted[24] = (len(ev), f"{len(ev)} card updates read; {n23} were date changes")
-    # 25: comments that ask something or tag someone
+    # 25: switched off 22 Dec (Ajinkya / Anmol): comments may be out of date, so no check or owner comes from them.
     clim = float(c.S["comment_hours"])
     rows = con.execute(f"SELECT n.* FROM td_notes n JOIN td_items i ON i.id=n.item_id WHERE n.is_deleted=0 AND i.project_id IN ({ph}) "
                        "AND n.posted_at>=? ORDER BY n.posted_at", pids + [MONITOR_START]).fetchall()
+    rows = []                                   # switched off: nothing below runs
     by_item = {}
     for n in rows: by_item.setdefault(n["item_id"], []).append(n)
     asked = 0
@@ -537,7 +533,7 @@ def todoist_checks(con, c, out, counted):
             out.append(M(25, "todoist", pname.get(it.get("project_id"), ""), (n["id"],), f"Comment not answered: {it.get('content') or '?'}",
                          f"Comment by {who(c, n['posted_uid'])} on {fmt(t(n['posted_at']))} IST; no real answer since",
                          owner, n["posted_at"], link(item_id), re.sub(r"\(todoist-mention://[^)]*\)", "", body)))
-    counted[25] = (len(rows), f"{len(rows)} comments read; {asked} tagged someone")
+    counted[25] = (0, "Switched off 22 Dec: comments are not used. A card's state comes only from its section and who it is assigned to")
     # 26: In Review too long
     rlim = float(c.S["review_hours"]); n26 = 0
     for it in items.values():
@@ -550,7 +546,7 @@ def todoist_checks(con, c, out, counted):
         out.append(M(26, "todoist", pname.get(it["project_id"], ""), (it["id"], it["section_id"], iso(since)),
                      f"In Review for {int(hrs(c.now, since) // 24)} day(s): {it['content']}",
                      f"In Review since {fmt(since)} IST" + ("" if moved else " (at least)"),
-                     who(c, it["added_by_uid"]) if it.get("added_by_uid") else c.default_owner, iso(since), link(it["id"])))
+                     card_owner(c, it) or "Not assigned", iso(since), link(it["id"])))
     counted[26] = (n26, f"{n26} cards sitting in an In Review section")
     # rule 7: overdue counts every day; rule 46: a card in In Review is not overdue; rule 19: every card has an owner and a date;
     # rule 55: cards already in that state before switch-on are listed once for cleanup, not counted
@@ -560,7 +556,7 @@ def todoist_checks(con, c, out, counted):
         if it["checked"] or it["is_deleted"] or it["section_id"] in skip_sec or (it["content"] or "").startswith("*"): continue
         if it["project_id"] == crm: continue                       # CRM cards are covered by checks 14 to 17
         board = pname.get(it["project_id"], "")
-        owner = c.users.get(str(it["responsible_uid"])) if it["responsible_uid"] else None
+        owner = card_owner(c, it)
         if it["due_date"] and not it["is_recurring"]: n7 += 1
         late_on = it["due_date"] or it.get("deadline")
         if late_on and not it["is_recurring"] and it["section_id"] not in review:
@@ -572,7 +568,7 @@ def todoist_checks(con, c, out, counted):
                              f"{'Old card past its ' + what if old else 'Past its ' + what} {late_on[:10]}: {it['content']}",
                              f"Assigned to {owner or 'nobody'}" + (". Late before 1 Dec: old backlog, listed once, not counted." if old else
                                                                    f". Day {day_n(due, 0, c.now)} late."),
-                             owner or c.default_owner, iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
+                             owner or "Not assigned", iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
         if not owner or not (it["due_date"] or it.get("deadline")):
             n19 += 1
             added = t(it["added_at"]) if it["added_at"] else None
@@ -607,8 +603,59 @@ def todoist_checks(con, c, out, counted):
         lg(119, "Has an owner and a date")
         lg(24, "Date not moved after it was due")
         if it["section_id"] in review: lg(26, f"In Review for less than {c.S['review_hours']} h")
-        if any(re.search(r"todoist-mention://", n_["content"] or "") for n_ in by_item.get(it["id"], [])):
-            lg(25, "Every tagged person answered")
+
+# ---------------------------------------------------------------- new Monitoring Blueprint (22 Dec): checks not covered above
+MEETING_CARD = re.compile(r"\b(meeting|meet|call|sync|catch ?up|check[- ]?in|stand ?up|zoom|review session|demo)\b", re.I)
+WEEKLY = re.compile(r"\bevery\b.*\b(week|weekly|day|daily|weekday|mon|tue|wed|thu|fri|sat|sun)", re.I)
+ACCOUNT_WARN = re.compile(r"verify (your )?identity|identity verification|account (health|review|restricted|suspended|on hold|limited|at risk)|"
+                          r"(suspend|restrict)(ed|ion) (of )?(your|our) account|policy violation|terms of service violation|"
+                          r"job success score (dropped|fell)|account warning", re.I)
+def new_blueprint_checks(con, c, out, counted, proj, up_rooms):
+    # 31: every active client needs its weekly meeting scheduled in Todoist (a repeating meeting card, or one dated in the next 7 days)
+    seen, n31 = set(), 0
+    week_end = (c.now.astimezone(IST) + timedelta(days=7)).date().isoformat()
+    for plat, key, name in proj:
+        client = client_name(name)
+        if not client or client in seen: continue
+        seen.add(client); n31 += 1
+        board = CLIENT_BOARDS.get(client); pid = c.boards.get(board) if board else None
+        cards = [i for i in load_items(con, "project_id=? AND is_deleted=0", (pid,)).values() if not i["checked"]] if pid else []
+        ok = [i for i in cards if MEETING_CARD.search(i["content"] or "") and
+              ((i["is_recurring"] and WEEKLY.search(i["due_string"] or "")) or c.today <= (i["due_date"] or "")[:10] <= week_end)]
+        if ok: continue
+        out.append(M(31, plat, name, (client, c.today[:8] + "w" + str(c.now.astimezone(IST).isocalendar()[1])),
+                     "Weekly client meeting not scheduled",
+                     (f"No repeating meeting card and no meeting card dated in the next 7 days on “{board}”" if pid
+                      else "No Todoist board linked to this client, so no meeting can be scheduled there"),
+                     owner_of(c, name, key if plat == "whatsapp" else None), c.today + "T00:00:00+05:30", client=client))
+    counted[31] = (n31, f"{n31} active clients checked for a weekly meeting card")
+    # 32: a warning about our own account must be in Todoist the same day (reads Upwork rooms and team chats; email warnings need Gmail)
+    n32 = 0
+    since = MONITOR_START
+    hits = []
+    try:
+        if AGENT_DB and os.path.exists(AGENT_DB):
+            a = sqlite3.connect(f"file:{AGENT_DB}?mode=ro", uri=True)
+            hits += [("upwork", r[0], t(r[1]), r[2]) for r in a.execute(
+                "SELECT room_id, created_at, text FROM messages WHERE created_at>=? AND COALESCE(is_own,0)=0", (since,)) if ACCOUNT_WARN.search(r[2] or "")]
+            a.close()
+    except Exception:
+        pass
+    hits += [("whatsapp", r[0], t(r[1]), r[2]) for r in con.execute(
+        "SELECT chat_id, time, text FROM wa_messages WHERE time>=?", (since,)) if ACCOUNT_WARN.search(r[2] or "")]
+    cards = [i for i in load_items(con, "is_deleted=0 AND added_at>=?", (since,)).values()
+             if re.search(r"upwork|freelancer", (i["content"] or "") + " " + (i["description"] or ""), re.I)
+             and re.search(r"account|verif|identity|warning|suspend|restrict|health", i["content"] or "", re.I)]
+    for plat, key, when, text in hits:
+        n32 += 1
+        day = when.astimezone(IST).date().isoformat()
+        if any((i["added_at"] or "")[:10] >= day for i in cards): continue
+        end = datetime.fromisoformat(day).replace(tzinfo=IST) + timedelta(days=1)
+        if c.now < end: continue
+        out.append(M(32, plat, key, (key, iso(when)), "Account warning not put in Todoist",
+                     f"Warning seen {fmt(when)} IST; no Todoist card about it was added that day", c.S.get("role_founder") or "Anmol",
+                     iso(end), evidence=(text or "")[:400]))
+    counted[32] = (n32, f"{n32} account warnings found in Upwork rooms and chats (warnings sent by email need Gmail, set aside)")
 
 # ---------------------------------------------------------------- categories (Telegram and Upwork) and dedupe
 def categorise(con, c, up_rooms):
@@ -709,6 +756,7 @@ def main():
         up_rooms = upwork(con, c, names, out, counted)
         crm_checks(con, c, out, counted, proj, sales, up_rooms)
         todoist_checks(con, c, out, counted)
+        new_blueprint_checks(con, c, out, counted, proj, up_rooms)
         c.owner_of = lambda name, key=None: owner_of(c, name, key)
         c.client_boards_lower = {k.lower() for k in CLIENT_BOARDS}
         c.hiring_chats = [(k, n, wa_msgs(con, k)) for k, n in con.execute(

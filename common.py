@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS td_activity (id TEXT PRIMARY KEY, project_id TEXT, it
 CREATE TABLE IF NOT EXISTS v1_misses (id TEXT PRIMARY KEY, check_no INTEGER, platform TEXT, place TEXT, title TEXT, detail TEXT, evidence TEXT,
   owner TEXT, since TEXT, link TEXT, first_seen TEXT, last_seen TEXT, closed_at TEXT);
 CREATE TABLE IF NOT EXISTS v1_settings (k TEXT PRIMARY KEY, v TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS v1_labels (name TEXT PRIMARY KEY, color TEXT, added_by TEXT, added_at TEXT);
 CREATE TABLE IF NOT EXISTS v1_categories (platform TEXT, key TEXT, name TEXT, category TEXT, reason TEXT, PRIMARY KEY (platform, key));
 CREATE TABLE IF NOT EXISTS v1_ai_items (id TEXT PRIMARY KEY, check_no INTEGER, type TEXT, platform TEXT, chat_key TEXT, chat TEXT, client TEXT,
   quote TEXT, quote_time TEXT, due TEXT, card TEXT, role TEXT, first_seen TEXT, closed_at TEXT, close_reason TEXT);

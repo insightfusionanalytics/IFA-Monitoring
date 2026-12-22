@@ -525,3 +525,31 @@ details.card-row .chip { font-size: 11px; padding: 1px 7px; }
 .iconlink { color: var(--mut); display: grid; place-items: center; }
 .iconlink svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; }
 details.card-row > .tblwrap { background: #fcfcfd; border-top: 1px solid var(--line); }
+
+/* 22 Dec: one task, several checks: coloured flags */
+.flags { display: flex; flex-wrap: wrap; gap: 5px; margin: 5px 0 3px; }
+.flag { display: inline-flex; align-items: center; font-size: 11.5px; font-weight: 650; padding: 1px 8px; border-radius: 6px; white-space: nowrap; line-height: 1.7; border: 1px solid transparent; }
+.flag.f-ink { background: #1d1d1f; color: #fff; }
+.flag.f-red { background: #fdecec; color: #c62828; border-color: #f7cfcf; }
+.flag.f-orange { background: #fff1e5; color: #c2560c; border-color: #fbd7b8; }
+.flag.f-amber { background: #fff8e1; color: #9a6b00; border-color: #f6e3a6; }
+.flag.f-blue { background: #e8f1fd; color: #1f5fbf; border-color: #c9dcf8; }
+.flag.f-purple { background: #f1ebfd; color: #6b3fc7; border-color: #ddd0f8; }
+.flag.f-teal { background: #e4f6f3; color: #0f7a6b; border-color: #c2e9e2; }
+.flag.f-pink { background: #fde9f3; color: #b0246b; border-color: #f6cbe0; }
+.flag.f-grey { background: #f2f2f7; color: #6e6e73; border-color: #e5e5ea; }
+.grpbox { border-bottom: 1px solid var(--line, #eee); background: #fcfcfd; }
+.grp-head { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start; padding: 14px 18px 6px; }
+.grp-title { font-weight: 650; font-size: 14.5px; color: var(--ink, #1d1d1f); }
+.grp-line { font-size: 13px; color: var(--mut, #6e6e73); margin-top: 2px; }
+details.subs { padding: 0 18px 10px 64px; }
+details.subs > summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--brand2, #3a5bd9); list-style: none; padding: 2px 0 4px; }
+details.subs > summary::-webkit-details-marker { display: none; }
+details.subs > summary::before { content: "▸ "; }
+details.subs[open] > summary::before { content: "▾ "; }
+.subrows { border-left: 3px solid #e6e8f0; border-radius: 2px; }
+.subrows .row { padding: 8px 12px; background: transparent; border-bottom: 1px dashed #ececf1; }
+.subrows .row:last-child { border-bottom: 0; }
+.subrows .row .av { width: 26px; height: 26px; }
+.lblbar { padding: 8px 18px; background: #fafbfc; border-bottom: 1px solid var(--line, #eee); }
+form.inl input[name="name"] { border: 1px solid #d9dbe1; border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 13px; }
