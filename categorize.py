@@ -180,12 +180,36 @@ def apply_list_and_suggest(con):
         elif re.search(r"applicant|intern|hiring|resume|cv\b", name or "", re.I):
             sug, why = "Hiring", "name looks like hiring"
         else:
-            text = " ".join((r[0] or "") for r in con.execute("SELECT text FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 ORDER BY time DESC LIMIT 15", (key,)))
-            if re.search(r"\b(intern(ship)?|resume|cv|role|roles|job|vacanc|apply|applied|applicant|trial (project|task)|stipend|interview|fresher|hiring|position)\b", text, re.I):
-                sug, why = "Hiring", "their messages ask about a role, trial or internship"
-            elif not text.strip():
-                sug, why = "Rest", "no messages from them since 1 Dec and not on the client list"
-            elif re.search(r"\b(backtest|strategy|indicator|quote|price|budget|algo|trading bot|pine ?script|mt[45]|ninjatrader|project for|need (a|an) (developer|bot))\b", text, re.I):
-                sug, why = "Sales", "their messages ask for trading or development work"
-        con.execute("UPDATE places SET suggest=?, suggest_why=? WHERE platform IN ('whatsapp','telegram') AND key=?", (sug, why, key))
+            sug, why = guess_from_messages(con, key, name)
+        if sug:
+            con.execute("UPDATE places SET category=?, cat_reason=?, cat_by='auto', suggest=NULL, suggest_why=NULL WHERE platform IN ('whatsapp','telegram') AND key=?",
+                        (sug, why, key))
+        else:
+            con.execute("UPDATE places SET suggest=NULL, suggest_why=NULL, cat_reason='not sure: waiting for an admin' WHERE platform IN ('whatsapp','telegram') AND key=?", (key,))
     return n
+
+HIRE_THEM = re.compile(r"^\W*(done|submitted|filled( the)? form)\b|\b(intern(ship)?|resume|cv|role|roles|job|vacanc|apply|applied|application( form)?|"
+                       r"applicant|trial (project|task)|task ?1|stipend|interview|fresher|hiring|position|portfolio|submitted)\b", re.I)
+HIRE_US = re.compile(r"\b(candidate|applicants? group|hackathon|onboarding|trial|test task|internship)\b", re.I)
+SALES = re.compile(r"\b(backtest|strategy|indicator|quote|price|budget|algo|trading bot|pine ?script|mt[45]|ninjatrader|need (a|an) (developer|bot)|"
+                   r"reached out to you .{0,20}(work|project)|project for)\b", re.I)
+BROADCAST = re.compile(r"\[(buttons_response|template_button_reply)\]|google maps|holiday season|make every ad count|[\u0900-\u097F]{6,}", re.I)
+
+def guess_from_messages(con, key, name):
+    """Category from what the chat says. Returns (None, None) when it is not clear: then an admin decides."""
+    rows = con.execute("SELECT text, COALESCE(from_me,0), who FROM wa_messages WHERE chat_id=? ORDER BY time DESC LIMIT 20", (key,)).fetchall()
+    them = " ".join((r[0] or "") for r in rows if not r[1] and r[2] != "team")
+    us = " ".join((r[0] or "") for r in rows if r[1] or r[2] == "team")
+    if re.search(r"^whatsapp( business)?$", name or "", re.I) or (BROADCAST.search(them) and not HIRE_THEM.search(them)):
+        return "Rest", "broadcast or service messages"
+    if re.search(r"hackathon", us + " " + them, re.I):
+        return "Hackathon", "the chat is about the hackathon"
+    short = [r[0] or "" for r in rows if not r[1] and r[2] != "team"]
+    if (HIRE_THEM.search(them) or HIRE_US.search(us) or re.search(r"\binterested (in|for) (project|work|the role|roles)", them, re.I)
+            or any(len(s) < 60 and re.search(r"\bdone\b", s, re.I) for s in short)):
+        return "Hiring", "an applicant: form, task, role or internship messages"
+    if SALES.search(them):
+        return "Sales", "they ask for trading or development work"
+    if not rows:
+        return "Rest", "no messages since 1 Dec and not on the client list"
+    return None, None

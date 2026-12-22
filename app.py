@@ -456,41 +456,51 @@ LABELS = ["", "Active client", "Inactive client", "Lead", "Team", "Vendor", "Ign
 
 def sort_page(user, role, tab):
     con = db()
-    rows = [dict(r) for r in con.execute("SELECT platform, key, name, category, label, cat_by, cat_reason, suggest, suggest_why, last_activity, project "
-                                         "FROM places ORDER BY last_activity DESC")]
+    rows = [dict(r) for r in con.execute("SELECT platform, key, name, category, label, cat_by, cat_reason, last_activity, project "
+                                         "FROM places ORDER BY name")]
     last = {}
-    for r in con.execute("SELECT chat_id, text FROM wa_messages w WHERE time=(SELECT max(time) FROM wa_messages x WHERE x.chat_id=w.chat_id)"):
-        last[r[0]] = r[1]
+    for r in con.execute("SELECT chat_id, group_concat(text, ' | ') FROM (SELECT chat_id, text FROM wa_messages ORDER BY time DESC) GROUP BY chat_id"):
+        last[r[0]] = (r[1] or "")[:220]
     con.close()
-    todo = [r for r in rows if (r["category"] or "Unsorted") == "Unsorted" and r["cat_by"] != "admin" and r["platform"] in ("whatsapp", "telegram")]
-    by_p = {}
-    for r in rows: by_p.setdefault(r["platform"], []).append(r)
-    tabs = [("todo", f"To decide ({len(todo)})")] + [(p, f"{PLAT.get(p, p)} ({len(v)})") for p, v in by_p.items()]
-    show = todo if tab == "todo" else by_p.get(tab, [])
+    todo = [r for r in rows if (r["category"] or "Unsorted") == "Unsorted" and r["platform"] in ("whatsapp", "telegram")]
     opts = lambda cur: "".join(f'<option{" selected" if c == cur else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
     lopts = lambda cur: "".join(f'<option value="{E(l)}"{" selected" if l == (cur or "") else ""}>{E(l or "No label")}</option>' for l in LABELS)
-    trs = []
-    for r in show[:700]:
-        sug = (f'<form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}"><input type="hidden" name="key" value="{E(r["key"])}">'
-               f'<input type="hidden" name="category" value="{E(r["suggest"])}"><input type="hidden" name="tab" value="{E(tab)}"><button class="btn sm ghost">Accept: {E(r["suggest"])}</button></form>'
-               f'<div class="mut small">{E(r["suggest_why"] or "")}</div>') if r.get("suggest") and r in todo else ""
-        who = {"admin": "set by admin", "list": "Anmol's client list", "auto": "automatic"}.get(r["cat_by"] or "auto", r["cat_by"])
-        trs.append(f'<tr><td><span class="pcell">{ICON[PICON.get(r["platform"], "file")]}{E(PLAT.get(r["platform"], r["platform"]))}</span></td>'
-                   f'<td><a href="/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}">{E(r["name"])}</a>'
-                   f'<div class="mut small">{E((last.get(r["key"]) or "")[:90])}</div></td>'
-                   f'<td class="mut small">{E((r["last_activity"] or "")[:10])}</td><td>{sug}</td>'
-                   f'<td><form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}">'
-                   f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
-                   f'<select name="category">{opts(r["category"] or "Unsorted")}</select><select name="label">{lopts(r["label"])}</select>'
-                   f'<button class="btn sm">Save</button></form><div class="mut small">{E(who)}</div></td></tr>')
-    bulk = (f'<form method="post" action="/sort_accept" style="display:inline"><button class="btn sm ghost">Accept all {sum(1 for r in todo if r.get("suggest"))} suggestions</button></form>'
-            if tab == "todo" and any(r.get("suggest") for r in todo) else "")
-    body = (f'<div class="head"><div><h1>Categories</h1><p>Every chat, room and Todoist board gets a category first; only then are tasks checked. '
-            f'When the system is not sure, it asks here. Your decision is saved and never asked again.</p></div><div class="tools">{bulk}</div></div>'
-            '<div class="tabs" style="margin-bottom:14px">' + "".join(f'<a class="{"on" if k == tab else ""}" href="/sort?tab={k}">{E(v)}</a>' for k, v in tabs) + '</div>'
-            f'<div class="card"><div class="tblwrap"><table class="dt"><thead><tr><th>Platform</th><th>Name and last message</th><th>Last active</th>'
-            f'<th>Suggestion</th><th>Category and label</th></tr></thead><tbody>{"".join(trs) or "<tr><td colspan=5 class=mut>Nothing to decide.</td></tr>"}</tbody></table></div>'
-            + (f'<p class="mut small pad">Showing 700 of {len(show)}.</p>' if len(show) > 700 else "") + '</div>')
+    def form(r, btn="Save"):
+        return (f'<form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}">'
+                f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
+                f'<select name="category">{opts(r["category"] or "Unsorted")}</select><select name="label">{lopts(r["label"])}</select>'
+                f'<button class="btn sm">{btn}</button></form>')
+    gl = lambda r: f'/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}'
+    ask = "".join(f'<div class="row"><div class="av pl">{ICON[PICON.get(r["platform"], "file")]}</div><div><div class="who"><span>'
+                  f'<a class="plink" href="{gl(r)}">{E(r["name"])}</a></span></div><div class="line2 small">{E(last.get(r["key"], "") or "No messages since 1 Dec")}</div>'
+                  f'</div><div class="side-r">{form(r)}</div></div>' for r in todo)
+    by_p = {}
+    for r in rows: by_p.setdefault(r["platform"], []).append(r)
+    plats = [p for p in ("whatsapp", "upwork", "todoist", "telegram") if p in by_p]
+    tab = tab if tab in plats else plats[0]
+    src = lambda r: {"admin": "set by an admin", "list": "Anmol's client list"}.get(r["cat_by"] or "", r["cat_reason"] or "automatic")
+    groups = ""
+    shown = [r for r in by_p.get(tab, []) if (r["category"] or "Unsorted") != "Unsorted"]
+    for cat in categorize.CATEGORIES:
+        inc = [r for r in shown if r["category"] == cat]
+        if not inc: continue
+        items = "".join(f'<div class="crow2"><div><a class="plink" href="{gl(r)}">{E(r["name"])}</a>'
+                        + (f' <span class="chip grey">{E(r["label"])}</span>' if r.get("label") else "")
+                        + f'<div class="mut small">{E(src(r))}</div></div><details class="chg"><summary>Change</summary>{form(r)}</details></div>' for r in inc)
+        groups += (f'<details class="card catgrp"{" open" if len(inc) <= 25 else ""}><summary class="sec-head"><h2>{E(cat)}</h2><span class="pill">{len(inc)}</span>'
+                   f'<span class="hint">{E(PLAT.get(tab, tab))}</span></summary><div>{items}</div></details>')
+    n_auto = sum(1 for r in rows if (r["cat_by"] or "auto") == "auto" and r["category"] not in (None, "Unsorted"))
+    n_list = sum(1 for r in rows if r["cat_by"] == "list"); n_admin = sum(1 for r in rows if r["cat_by"] == "admin")
+    body = (f'<div class="head"><div><h1>Categories</h1><p>Every chat, room and Todoist board is sorted automatically from its name, its messages '
+            f'and Anmol\'s client list. Only the ones the system is not sure about wait for you; your answer is saved and never asked again.</p></div></div>'
+            + '<div class="grid g4">' + stat(len(rows), "Places", "chats, rooms and boards")
+            + stat(n_auto, "Sorted automatically", "from names and messages", "ok") + stat(n_list + n_admin, "Confirmed", f"{n_list} from Anmol's list, {n_admin} by an admin")
+            + stat(len(todo), "Waiting for you", "not clear enough to sort", "late" if todo else "ok") + '</div>'
+            + (f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2><span class="pill">{len(todo)}</span>'
+               f'<span class="hint">the system was not sure about these</span></div><div class="rows">{ask}</div></div>' if todo else
+               '<div class="card"><div class="empty">Nothing waiting: every place is sorted.</div></div>')
+            + '<div class="tabs" style="margin:6px 0 14px">' + "".join(f'<a class="{"on" if p == tab else ""}" href="/sort?tab={p}">{E(PLAT.get(p, p))} '
+                                                                       f'({len(by_p[p])})</a>' for p in plats) + '</div>' + groups)
     return page("Categories", body, user, "sort", {"to_sort": len(todo)})
 
 def group_page(user, p, k, name):
@@ -773,7 +783,7 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/v1":
             return self.send(200, v1_page(u, q.get("c", "all")[:12]))
         if url.path == "/sort":
-            return self.send(200, sort_page(u, role, q.get("tab", "todo")[:20]))
+            return self.send(200, sort_page(u, role, q.get("tab", "whatsapp")[:20]))
         if url.path == "/group":
             return self.send(200, group_page(u, q.get("p", ""), q.get("k", ""), q.get("name", "")))
         if url.path == "/v1/report":
@@ -844,7 +854,7 @@ class H(BaseHTTPRequestHandler):
                             (cat, lab if lab is not None else None, f"set by {u}", f.get("platform"), f.get("key")))
                 con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "category", f"{f.get('platform')} {f.get('key')} -> {cat} / {lab}"))
                 con.commit(); con.close()
-            return self.redirect("/sort?tab=" + urllib.parse.quote(f.get("tab", "todo")))
+            return self.redirect("/sort?tab=" + urllib.parse.quote(f.get("tab", "whatsapp")))
         if path == "/sort_accept" and role == "admin":
             con = db()
             n = con.execute("UPDATE places SET category=suggest, cat_by='admin', cat_reason='suggestion accepted by ' || ?, suggest=NULL "
