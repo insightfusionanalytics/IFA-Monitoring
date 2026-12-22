@@ -625,25 +625,6 @@ def label_form(r, labels, back, cat=True):
             + (f'<select name="category">{opts}</select>' if cat else f'<input type="hidden" name="category" value="{E(r.get("category") or "Unsorted")}">')
             + f'<select name="label">{lopts}</select><button class="btn sm">Save</button></form>')
 
-def team_members_card(rows):
-    """Internal Team Member category: each person's direct chat and the projects they are working on now (open Todoist cards assigned to them)."""
-    _, people, _ = team_data()
-    chats = {}
-    for r in rows:
-        if r.get("category") == "Internal Team Member": chats.setdefault((r.get("project") or "").lower(), []).append(r)
-    items = ""
-    for who, p in sorted(people.items()):
-        if "shared login" in who: continue
-        first = who.split()[0].lower()
-        ch = next((v for k, v in chats.items() if k and (k in who.lower() or first in k)), [])
-        projs = ", ".join(f"{E(k)} ({v})" for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:10])
-        items += (f'<div class="crow2"><div><b>{E(who)}</b> <span class="mut small">{sum(p["projects"].values())} open cards</span>'
-                  f'<div class="mut small">Projects: {projs or "none"}</div>'
-                  + (f'<div class="mut small">Chat: ' + ", ".join(f'<a class="plink" href="/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}">{E(r["name"])}</a>' for r in ch) + '</div>' if ch else "")
-                  + '</div></div>')
-    return (f'<details class="card catgrp"><summary class="sec-head">{ICON["list"]}<h2>Internal Team Member</h2><span class="pill">{len([w for w in people if "shared login" not in w])}</span>'
-            f'<span class="hint">team members, their direct chat and the projects they are on (from their open Todoist cards)</span></summary><div>{items}</div></details>')
-
 def labels_card(labels, counts, back):
     rows = "".join(f'<div class="crow2"><div>{label_chip(n, labels)} <span class="mut small">used on {counts.get(n, 0)}</span></div>'
                    f'<details class="chg"><summary>Edit</summary><form method="post" action="/labels" class="inl">'

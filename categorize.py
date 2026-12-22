@@ -3,7 +3,7 @@ Rules only, each with a reason the admin can see; the admin can change any of th
 import json, os, re
 from common import db
 
-CATEGORIES = ["Project Management", "Sales", "Hiring", "Hackathon", "Product Development", "Management Tasks", "Internal Team Member",
+CATEGORIES = ["Project Management", "Sales", "Hiring", "Hackathon", "Product Development", "Management Tasks",
               "Finance & Legal", "Rest", "Unsorted"]
 GENERIC = set("""ifa client clients int stock stocks cfd ftmo mt5 ea mt5/ea algo algotrading trading trader strategy strategies development dev
 developmen project projects platform system bot audit software building the and for of a an with to in on by team ops claude int
@@ -94,8 +94,7 @@ def categorize(platform, name, info, kind, clients, team_names):
     is_direct = platform == "whatsapp" and not info.get("is_group", True)
     people = [t for t in team_names if t not in ("insight fusion analytics", "ifa (this phone)")]
     if is_direct and any(t in n.lower() for t in people):
-        who = next((t for t in people if t in n.lower()), "")
-        return "Internal Team Member", (who.title() or "Team chats")[:60], "direct chat with an IFA team member"
+        return "Management Tasks", "Team chats", "direct chat with an IFA person"
     if platform == "upwork":
         if kind == "hiring":
             topic = re.split(r"[:(]", info.get("topic") or "")[0].strip()
