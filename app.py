@@ -121,6 +121,31 @@ CSS_VER = hashlib.md5(open(os.path.join(os.path.dirname(os.path.abspath(__file__
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#16162a"/>'
            '<path d="M9 21V11M14 21l4-10 4 10M15.5 17.5h5" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
 
+KEEP_JS = """<script>
+(function(){
+ var S; try { S = window.localStorage; S.setItem('ifaT','1'); } catch(e) { S = null; }
+ function get(k, d){ try { var v = S && S.getItem(k); return v ? JSON.parse(v) : d; } catch(e) { return d; } }
+ function put(k, v){ try { S && S.setItem(k, JSON.stringify(v)); } catch(e) {} }
+ var path = location.pathname + (location.pathname == '/group' ? location.search : '');
+ function key(d){ var parts = [], x = d;
+  while (x) { if (x.tagName == 'DETAILS') { var s = x.querySelector(':scope > summary'); var n = s && (s.querySelector('span') || s);
+     parts.unshift((n ? n.textContent : '').replace(/\\s+/g, ' ').trim().slice(0, 80)); }
+   x = x.parentElement; }
+  return path + '|' + parts.join('>'); }
+ var open = get('ifaOpen', {}), q = document.getElementById('q'), restoring = true;
+ document.querySelectorAll('details').forEach(function(d){ var k = key(d); if (k in open) d.open = open[k]; });
+ if (q) { var sq = get('ifaQ', {})[path]; if (sq) { q.value = sq; if (window.flt) flt(sq); } }
+ restoring = false;
+ document.addEventListener('toggle', function(e){ var d = e.target;
+  if (restoring || d.tagName != 'DETAILS' || (q && q.value)) return;
+  open[key(d)] = d.open; put('ifaOpen', open); }, true);
+ if (q) q.addEventListener('input', function(){ var a = get('ifaQ', {}); a[path] = q.value; put('ifaQ', a); });
+ var sk = 'ifaY:' + location.pathname + location.search, y = get(sk, null);
+ if (y != null) window.scrollTo(0, y);
+ window.addEventListener('pagehide', function(){ put(sk, window.scrollY); });
+})();
+</script>"""
+
 def page(title, body, user=None, active="", counts=None):
     return clean(_page(title, body, user, active, counts))
 
@@ -162,7 +187,7 @@ def _page(title, body, user=None, active="", counts=None):
             f'<meta name="robots" content="noindex"><meta name="theme-color" content="#ffffff"><title>{E(title)} · IFA Monitoring</title>'
             f'<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
             f'<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
-            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}"></head><body><div class="shell">{side}<main class="main">{body}</main></div></body></html>')
+            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}"></head><body><div class="shell">{side}<main class="main">{body}</main></div>' + KEEP_JS + '</body></html>')
 
 def login_page(err=""):
     e = f'<div class="alert">{E(err)}</div>' if err else ""
