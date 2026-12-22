@@ -17,7 +17,7 @@ check("same client in Todoist", "todoist", "Zorvan Pilot", "Project Management",
 check("Upwork lead with no project = Sales", "upwork", "Sam Example", "Sales", None, {}, "clients")
 check("first name alone does not link a full-name client", "upwork", "Michael Smith", "Sales", None, {}, "clients")
 check("surname elsewhere does not link", "upwork", "Morgan Lee, Example Farms", "Sales", None, {}, "clients")
-check("team direct chat = Management Tasks", "whatsapp", "Anmol Pathak", "Management Tasks", "Team chats", {"is_group": False}, "direct")
+check("team direct chat = Internal Team Member", "whatsapp", "Anmol Pathak", "Internal Team Member", "Anmol Pathak", {"is_group": False}, "direct")
 check("unknown direct chat = Unsorted", "whatsapp", "+91 93983 27577", "Unsorted", None, {"is_group": False}, "direct")
 check("hiring group named by role", "whatsapp", "IFA - Applicants - Video Editor", "Hiring", "Video Editor")
 check("shortlisted group same role", "whatsapp", "IFA - Shortlisted - Video Editor", "Hiring", "Video Editor")

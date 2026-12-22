@@ -176,6 +176,7 @@ def _page(title, body, user=None, active="", counts=None):
         + nav("/", "notdone", "alert", "Not done", f'<span class="count">{nd}</span>' if nd else "")
         + nav("/v1", "v1", "card", "V1 checks")
         + nav("/sort", "sort", "tag", "Categories", f'<span class="count">{counts.get("to_sort")}</span>' if counts.get("to_sort") else "")
+        + nav("/team", "team", "list", "Team today")
         + nav("/coverage", "coverage", "eye", "What we read")
         + '<div class="nav-label">Development</div>'
         + nav("/checks", "checks", "list", "Checks", '<span class="devtag">DEV</span>')
@@ -449,8 +450,8 @@ ROLE_NAME = {"pm": "PM", "founder": "Founder", "hiring": "Hiring owner", "tech":
 
 def v1_page(user, c):
     d = v1_data(); v1 = d.v1
-    tabs = [("all", "Checks", "card"), ("cleanup", "Cleanup list", "broom"), ("cats", "Categories", "tag"), ("cost", "AI cost test", "coin"),
-            ("settings", "Settings", "gear")]
+    tabs = [("all", "Checks", "card"), ("map", "By source", "list"), ("cleanup", "Cleanup list", "broom"), ("cats", "Categories", "tag"),
+            ("cost", "AI cost test", "coin"), ("settings", "Settings", "gear")]
     cur = "all" if c.isdigit() else c
     nav = ('<div class="seg">' + "".join(f'<a class="{"on" if cur == k else ""}" href="/v1?c={k}">{ICON[i]}<span>{E(l)}</span></a>' for k, l, i in tabs) + '</div>')
     faults = "".join(f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}.</div>'
@@ -520,6 +521,27 @@ def v1_page(user, c):
                     f'<p class="mut small pad">{E(x["note"])} Stage 2 stays off until Anmol approves it.</p>'
                     f'<div class="tblwrap"><table class="dt"><thead><tr><th>Day</th><th class="r">Messages kept</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
         body = ai_block + body
+    elif c == "map":
+        ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+        def name(no):
+            if no in ALL: return ALL[no][1]
+            import ai_v1
+            return next((w for n_, w, _ in ai_v1.TYPES.values() if n_ == no), "AI check")
+        rows, tot_live, tot_read, tot_miss = "", 0, 0, 0
+        for src, unit, live, off, why in v1.CHECK_MAP:
+            read = sum(d.checked.get(n, (0, ""))[0] or 0 for n in live)
+            miss = sum(len(d.counted(n)) for n in live if n != 23)
+            tot_live += len(live); tot_read += read; tot_miss += miss
+            lst = "".join(f'<div class="mrow"><span class="chip cno">{E(v1.LABEL(n))}</span><span>{E(name(n))}</span>'
+                          f'<span class="mut small">{E(str(d.checked.get(n, (0, ""))[0] or 0))} read · {len(d.counted(n)) if n != 23 else 0} counted</span></div>' for n in live)
+            lst += "".join(f'<div class="mrow off"><span class="chip grey">{E(v1.LABEL(n))}</span><span>{E(name(n))}</span><span class="mut small">off</span></div>' for n in off)
+            rows += (f'<div class="card"><div class="sec-head"><h2>{E(src)}</h2><span class="pill">{len(live)}</span>'
+                     f'<span class="hint">checks live · one item = {E(unit)}</span></div><div class="pad">{lst}'
+                     + (f'<p class="mut small">{E(why)}</p>' if why else "") + '</div></div>')
+        body = ('<div class="grid g3">' + stat(tot_live, "Checks per source, live", "fixed in advance; none come from comments")
+                + stat(tot_read, "Items checked today", "sum of what each live check read") + stat(tot_miss, "Misses counted", "from these checks today", "late" if tot_miss else "")
+                + '</div><p class="mut small">Agreed 22 Dec: every source has a known, fixed set of checks, so the number of checks made each day can be audited. '
+                'Read = items that check looked at today; counted = misses it found.</p>' + rows)
     elif c == "settings":
         rows = "".join(f'<div class="srow"><label for="s_{E(s["k"])}">{E(s["note"])}</label><input id="s_{E(s["k"])}" type="text" name="{E(s["k"])}" value="{E(s["v"])}"></div>' for s in d.sets)
         ref = "".join(f'<div class="srow ro"><span>{E(k)}</span><span class="mut">{E(v)}</span></div>' for k, v in REFRESH)
@@ -603,6 +625,25 @@ def label_form(r, labels, back, cat=True):
             + (f'<select name="category">{opts}</select>' if cat else f'<input type="hidden" name="category" value="{E(r.get("category") or "Unsorted")}">')
             + f'<select name="label">{lopts}</select><button class="btn sm">Save</button></form>')
 
+def team_members_card(rows):
+    """Internal Team Member category: each person's direct chat and the projects they are working on now (open Todoist cards assigned to them)."""
+    _, people, _ = team_data()
+    chats = {}
+    for r in rows:
+        if r.get("category") == "Internal Team Member": chats.setdefault((r.get("project") or "").lower(), []).append(r)
+    items = ""
+    for who, p in sorted(people.items()):
+        if "shared login" in who: continue
+        first = who.split()[0].lower()
+        ch = next((v for k, v in chats.items() if k and (k in who.lower() or first in k)), [])
+        projs = ", ".join(f"{E(k)} ({v})" for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:10])
+        items += (f'<div class="crow2"><div><b>{E(who)}</b> <span class="mut small">{sum(p["projects"].values())} open cards</span>'
+                  f'<div class="mut small">Projects: {projs or "none"}</div>'
+                  + (f'<div class="mut small">Chat: ' + ", ".join(f'<a class="plink" href="/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}">{E(r["name"])}</a>' for r in ch) + '</div>' if ch else "")
+                  + '</div></div>')
+    return (f'<details class="card catgrp"><summary class="sec-head">{ICON["list"]}<h2>Internal Team Member</h2><span class="pill">{len([w for w in people if "shared login" not in w])}</span>'
+            f'<span class="hint">team members, their direct chat and the projects they are on (from their open Todoist cards)</span></summary><div>{items}</div></details>')
+
 def labels_card(labels, counts, back):
     rows = "".join(f'<div class="crow2"><div>{label_chip(n, labels)} <span class="mut small">used on {counts.get(n, 0)}</span></div>'
                    f'<details class="chg"><summary>Edit</summary><form method="post" action="/labels" class="inl">'
@@ -663,6 +704,7 @@ def sort_page(user, role, tab):
             + stat(n_auto, "Sorted automatically", "from names and messages", "ok") + stat(n_list + n_admin, "Confirmed", f"{n_list} from Anmol's list, {n_admin} by an admin")
             + stat(len(todo), "Waiting for you", "not clear enough to sort", "late" if todo else "ok") + '</div>'
             + (labels_card(labels, {l: sum(1 for r in rows if r.get("label") == l) for l in labels}, f"/sort?tab={tab}") if role == "admin" else "")
+            + team_members_card(rows)
             + (f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2><span class="pill">{len(todo)}</span>'
                f'<span class="hint">the system was not sure about these</span></div><div class="rows">{ask}</div></div>' if todo else
                '<div class="card"><div class="empty">Nothing waiting: every place is sorted.</div></div>')
@@ -784,6 +826,75 @@ def v1_csv(what="items"):
                         m["place"], m["title"], m["owner"], since.astimezone(IST).strftime("%Y-%m-%d %H:%M") if since else "",
                         m["detail"], m["link"] or ""])
     return "\ufeff" + buf.getvalue()
+
+def team_data():
+    """Per person, from Todoist only: open cards assigned to them that are overdue, due today, and the rest (22 Dec meeting)."""
+    import v1
+    con = db()
+    users = {str(k): v for k, v in con.execute("SELECT id, name FROM td_users")}
+    TIDY = {"chiragp": "Chirag Pandya", "oresanyatemi": "Temi Oresanya"}
+    done = {r[0] for r in con.execute("SELECT id FROM td_sections WHERE lower(trim(name)) IN ('completed','complete','done')")}
+    proj = dict(con.execute("SELECT id, name FROM td_projects"))
+    today = datetime.now(IST).strftime("%Y-%m-%d")
+    people = {}
+    for r in con.execute("SELECT id, project_id, section_id, content, responsible_uid, due_date, deadline FROM td_items "
+                         "WHERE checked=0 AND is_deleted=0 AND responsible_uid IS NOT NULL AND responsible_uid!=''"):
+        if r["section_id"] in done: continue
+        who = TIDY.get((users.get(str(r["responsible_uid"])) or "").lower(), users.get(str(r["responsible_uid"])) or str(r["responsible_uid"]))
+        if str(r["responsible_uid"]) == v1.SHARED_UID: who = "Insight Fusion Analytics (shared login)"
+        p = people.setdefault(who, {"overdue": [], "today": [], "later": [], "nodate": [], "projects": {}})
+        due = (r["due_date"] or r["deadline"] or "")[:10]
+        item = (r["content"] or "", proj.get(r["project_id"], ""), due, r["id"])
+        p["projects"][item[1]] = p["projects"].get(item[1], 0) + 1
+        (p["overdue"] if due and due < today else p["today"] if due == today else p["later"] if due else p["nodate"]).append(item)
+    misses = {}
+    for o, n in con.execute("SELECT owner, count(*) FROM v1_misses WHERE closed_at IS NULL AND COALESCE(kind,'miss')='miss' AND dup_of IS NULL "
+                            "AND check_no!=23 GROUP BY owner"):
+        misses[o] = n
+    con.close()
+    for p in people.values():
+        for k in ("overdue", "today", "later"): p[k].sort(key=lambda x: x[2])
+    return today, people, misses
+
+def team_text(only=None):
+    today, people, misses = team_data()
+    out = []
+    for who, p in sorted(people.items(), key=lambda kv: (-len(kv[1]["overdue"]), kv[0])):
+        if only and only.lower() not in who.lower(): continue
+        out.append(f"{who}: {len(p['overdue'])} overdue, {len(p['today'])} due today, {len(p['later']) + len(p['nodate'])} later or no date. "
+                   f"Misses open on the dashboard: {misses.get(who, 0)}")
+        for lab, k in (("Overdue", "overdue"), ("Due today", "today")):
+            for t, pr, due, _ in p[k][:25]:
+                out.append(f"  {lab}: {t} ({pr}{', due ' + due if k == 'overdue' else ''})")
+        out.append("")
+    return f"IFA daily summary, {today}. From Todoist: cards assigned to each person, not done.\n\n" + "\n".join(out)
+
+def team_page(user):
+    today, people, misses = team_data()
+    order = sorted(people.items(), key=lambda kv: (-len(kv[1]["overdue"]), kv[0]))
+    cards = ""
+    for who, p in order:
+        def lst(items, cls):
+            return "".join(f'<div class="row"><div class="av pl">{ICON["check"]}</div><div><div class="who"><span>{E(t)}</span></div>'
+                           f'<div class="line2">{E(pr)}' + (f' · due {E(due)}' if due else "") + '</div></div>'
+                           f'<div class="side-r"><span class="chip {cls}">{"Overdue" if cls == "late" else "Today" if cls == "warn" else "Later"}</span>'
+                           f'<a class="iconlink" href="https://app.todoist.com/app/task/{E(i)}" target="_blank" rel="noopener" title="Open in Todoist">{ICON["ext"]}</a></div></div>'
+                           for t, pr, due, i in items)
+        projs = ", ".join(f"{E(k)} ({v})" for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:8])
+        cards += (f'<details class="card plat"><summary class="sec-head">{ICON["list"]}<h2>{E(who)}</h2>'
+                  f'<span class="chips-r"><span class="chip late">{len(p["overdue"])} overdue</span><span class="chip warn">{len(p["today"])} due today</span>'
+                  f'<span class="chip grey">{len(p["later"]) + len(p["nodate"])} later</span><span class="chip info">{misses.get(who, 0)} misses open</span></span>'
+                  f'<span class="caret"></span></summary><p class="mut small pad">Working on: {projs or "nothing assigned"}. '
+                  f'<a href="/team.txt?p={urllib.parse.quote(who)}">Text summary to send</a></p>'
+                  f'<div class="rows">{lst(p["overdue"], "late")}{lst(p["today"], "warn")}</div></details>')
+    tot = lambda k: sum(len(p[k]) for p in people.values())
+    body = (f'<div class="head"><div><h1>Team today</h1><p>Each person\'s Todoist cards, by who they are assigned to: overdue first, then due today '
+            f'(the two common views agreed on 22 Dec). Cards in a Completed column are left out. {E(today)}.</p></div>'
+            f'<div class="tools"><a class="btn ghost" href="/team.txt">{ICON["file"]}Daily summary (text)</a></div></div>'
+            + '<div class="grid g3">' + stat(len(people), "People with open cards", "from Todoist assignees")
+            + stat(tot("overdue"), "Overdue cards", "highest priority", "late" if tot("overdue") else "ok")
+            + stat(tot("today"), "Due today", "next priority") + '</div>' + cards)
+    return page("Team today", body, user, "team")
 
 def v1_report():
     d = v1_data(); v1 = d.v1
@@ -1033,6 +1144,10 @@ class H(BaseHTTPRequestHandler):
             day = datetime.now(IST).strftime("%Y-%m-%d")
             return self.send(200, v1_csv(what), "text/csv; charset=utf-8",
                              {"Content-Disposition": f'attachment; filename="ifa-checks-{what}-{day}.csv"'})
+        if url.path == "/team":
+            return self.send(200, team_page(u))
+        if url.path == "/team.txt":
+            return self.send(200, team_text(q.get("p")), "text/plain; charset=utf-8")
         if url.path == "/v1/report":
             return self.send(200, v1_report(), "text/plain; charset=utf-8")
         if url.path == "/checks":

@@ -57,6 +57,25 @@ CHECKS = {   # number: (area, the miss, whose miss)
     31: ("Todoist, projects (new blueprint)", "The weekly meeting with an active client is not scheduled", "Client's owner"),
     32: ("Upwork (new blueprint)", "A warning about our own Upwork account is not in Todoist the same day", "Anmol"),
 }
+# 22 Dec meeting: the checks are fixed in advance. Each source has a known set of checks; nothing is made up from comments.
+# (source, what one item is, live checks, checks that exist but are off or waiting, why they are off)
+CHECK_MAP = [
+    ("WhatsApp and Telegram client groups", "one active client chat", [10, 11, 13, 31, 1034], [6, 7, 8, 1365, 1041, 1369],
+     "AI checks 6, 7, 8 and the AI blueprint checks are in preview until Anmol approves"),
+    ("WhatsApp sales chats", "one lead chat", [4, 5, 1034], [1, 2, 3], "1 and 2 are AI (preview); 3 needs Calendly and Calendar (set aside)"),
+    ("Upwork client rooms", "one client or lead room", [19, 22, 1111, 1114, 32], [20], "20 needs Upwork access to offers and invitations"),
+    ("Upwork applicant rooms", "one applicant room", [1139], [], ""),
+    ("WhatsApp hiring groups", "one hiring or hackathon group", [1044], [], ""),
+    ("Todoist cards on the checked boards", "one open card", [23, 24, 26, 107, 119, 1395, 1400, 1402], [25],
+     "25 (comment answered) switched off 22 Dec: comments are not used"),
+    ("Todoist, per person", "one team member's day", [1401], [], ""),
+    ("CRM Workflow board", "one client or lead card", [14, 15, 16, 17, 18, 1346], [], ""),
+    ("Team", "one team member's working day", [1371], [], ""),
+    ("The monitor itself", "one place or setting", [1439, 1440, 1448, 1449], [], ""),
+    ("Set aside for now", "Zoom, Calendly, Google Calendar, Gmail, Freelancer", [], [9, 12, 21, 27, 28, 29, 30],
+     "not connected yet, as agreed"),
+]
+
 LABEL = lambda no: bp.LABEL(no) if no > bp.BP else f"Rule {no - 100}" if no > 100 else str(no)
 BP_CHECKS = {bp.BP + n: v for n, v in bp.CHECKS.items()}
 SETTINGS.update(bp.ROLE_SETTINGS)

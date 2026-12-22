@@ -553,3 +553,6 @@ details.subs[open] > summary::before { content: "▾ "; }
 .subrows .row .av { width: 26px; height: 26px; }
 .lblbar { padding: 8px 18px; background: #fafbfc; border-bottom: 1px solid var(--line, #eee); }
 form.inl input[name="name"] { border: 1px solid #d9dbe1; border-radius: 8px; padding: 5px 9px; font: inherit; font-size: 13px; }
+.mrow { display: grid; grid-template-columns: 62px 1fr auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px dashed #ececf1; font-size: 13.5px; }
+.mrow:last-of-type { border-bottom: 0; }
+.mrow.off { opacity: .6; }
