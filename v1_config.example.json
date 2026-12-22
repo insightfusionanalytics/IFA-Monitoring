@@ -1,0 +1,27 @@
+{
+ "boards": [
+  "Example Client Board",
+  "Team Board"
+ ],
+ "client_boards": {
+  "alex": "Example Client Board"
+ },
+ "client_chats": [
+  [
+   "IFA - Client - Example Project - Alex - Stock",
+   "Group",
+   "Project checks"
+  ],
+  [
+   "Sam Example Lead",
+   "One to one",
+   "Sales checks"
+  ],
+  [
+   "IFA - Client - Old Work - Pat - Stock",
+   "Group",
+   "Follow up only (CRM card)"
+  ]
+ ],
+ "generic_words": []
+}

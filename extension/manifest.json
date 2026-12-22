@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "IFA Monitoring – WhatsApp",
+  "version": "1.1.0",
+  "description": "Every 30 minutes, sends the list of IFA WhatsApp chats and their messages since 1 Dec 2026 (numbers, addresses and passwords blanked) from the open WhatsApp Web tab to the IFA monitoring dashboard. Read only.",
+  "permissions": ["alarms", "scripting", "storage"],
+  "host_permissions": ["https://web.whatsapp.com/*", "https://monitoring.insightfusionanalytics.com/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "IFA Monitoring – WhatsApp", "default_popup": "popup.html" }
+}

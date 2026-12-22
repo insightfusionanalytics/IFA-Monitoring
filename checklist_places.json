@@ -1,0 +1,141 @@
+[
+ {
+  "platform": "whatsapp",
+  "name": "WhatsApp: client groups and chats",
+  "match": {
+   "kind": "client"
+  },
+  "checks": 51
+ },
+ {
+  "platform": "whatsapp",
+  "name": "WhatsApp: hiring community and groups",
+  "match": {
+   "kind": "hiring"
+  },
+  "checks": 17
+ },
+ {
+  "platform": "whatsapp",
+  "name": "WhatsApp: internal team groups",
+  "match": {
+   "kind": "internal"
+  },
+  "checks": 15
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Client Project Audits",
+  "match": {
+   "title": "Client Project Audits"
+  },
+  "checks": 3
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Upwork Client Pipeline Ops",
+  "match": {
+   "title": "Upwork Client Pipeline"
+  },
+  "checks": 5
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Product Dev",
+  "match": {
+   "title": "Product Dev"
+  },
+  "checks": 3
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Strategy Dev",
+  "match": {
+   "title": "Strategy Dev"
+  },
+  "checks": 3
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Management Tasks",
+  "match": {
+   "title": "Management Tasks"
+  },
+  "checks": 4
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Daily Report",
+  "match": {
+   "title": "Daily Report"
+  },
+  "checks": 3
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Client Portal Dev",
+  "match": {
+   "title": "Client Portal"
+  },
+  "checks": 3
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: Loan Analysis",
+  "match": {
+   "title": "Loan Analysis"
+  },
+  "checks": 2,
+  "skip": "Left out for now (decided 19 Dec)"
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: project groups (4)",
+  "match": {
+   "kind": "project",
+   "count": 4
+  },
+  "checks": 4
+ },
+ {
+  "platform": "telegram",
+  "name": "Telegram: client group (1)",
+  "match": {
+   "kind": "client",
+   "count": 1
+  },
+  "checks": 3
+ },
+ {
+  "platform": "upwork",
+  "name": "Upwork: clients",
+  "match": {
+   "kind": "clients"
+  },
+  "checks": 41
+ },
+ {
+  "platform": "upwork",
+  "name": "Upwork: applicants",
+  "match": {
+   "kind": "hiring"
+  },
+  "checks": 7
+ },
+ {
+  "platform": "todoist",
+  "name": "Todoist: tasks",
+  "match": {
+   "kind": "project"
+  },
+  "checks": 53
+ },
+ {
+  "platform": "todoist",
+  "name": "Todoist: comments",
+  "match": {
+   "kind": "project"
+  },
+  "checks": 12
+ }
+]

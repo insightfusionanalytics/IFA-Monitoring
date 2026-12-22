@@ -1,0 +1,723 @@
+"""IFA monitoring web app (step 1): WhatsApp intake, sign-in, and the coverage page.
+Plain Python standard library; runs on 127.0.0.1 behind nginx."""
+import hashlib, hmac, html, json, os, re, secrets, time, urllib.parse
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from common import db, run, mask, upsert_place, now_iso
+import coverage, categorize
+
+WA_KEY = os.environ["WHATSAPP_INGEST_KEY"]
+SECRET = os.environ["COLLECTOR_SECRET"].encode()
+HOST = os.environ.get("MONITORING_HOST", "monitoring.insightfusionanalytics.com")
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
+SESSION_DAYS = 14
+OPEN_ACCESS = os.environ.get("OPEN_ACCESS", "0") == "1"      # no sign-in for now (asked 20 Dec); set to 0 to turn sign-in back on
+MAX_BODY = 20 * 1024 * 1024
+WA_KINDS = {"client", "hiring", "internal"}
+
+# ---------- passwords and sessions ----------
+def hash_pw(pw):
+    salt = secrets.token_bytes(16)
+    h = hashlib.scrypt(pw.encode(), salt=salt, n=2**14, r=8, p=1)
+    return "scrypt$" + salt.hex() + "$" + h.hex()
+
+def check_pw(pw, stored):
+    try:
+        _, salt, h = stored.split("$")
+        return hmac.compare_digest(hashlib.scrypt(pw.encode(), salt=bytes.fromhex(salt), n=2**14, r=8, p=1).hex(), h)
+    except Exception:
+        return False
+
+def make_session(user):
+    exp = int(time.time()) + SESSION_DAYS * 86400
+    msg = f"{user}|{exp}"
+    return msg + "|" + hmac.new(SECRET, msg.encode(), hashlib.sha256).hexdigest()
+
+def read_session(val):
+    try:
+        user, exp, sig = val.rsplit("|", 2)
+        if int(exp) < time.time(): return None
+        if hmac.compare_digest(sig, hmac.new(SECRET, f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()):
+            return user
+    except Exception:
+        pass
+    return None
+
+def new_invite(username, role="admin", hours=48):
+    tok = secrets.token_urlsafe(24)
+    con = db()
+    con.execute("INSERT INTO invites(token_hash,username,role,expires_at) VALUES(?,?,?,?)",
+                (hashlib.sha256(tok.encode()).hexdigest(), username, role,
+                 (datetime.now(timezone.utc) + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")))
+    con.commit(); con.close()
+    return f"https://{HOST}/setup?t={tok}"
+
+# ---------- WhatsApp intake ----------
+def take_whatsapp(body):
+    rows, places, bad = [], [], 0
+    for line in body.decode("utf-8", "replace").splitlines():
+        if not line.strip(): continue
+        try:
+            r = json.loads(line)
+            if r.get("type") == "place":
+                places.append(r); continue
+            rows.append((str(r["id"]), r.get("group_name"), r.get("group"), r.get("kind"), r.get("time"), r.get("who"),
+                         mask(r.get("text")), r.get("chat_id"), r.get("author"),
+                         None if r.get("from_me") is None else int(bool(r.get("from_me"))), r.get("mtype"), r.get("quoted_id")))
+        except Exception:
+            bad += 1
+    con = db()
+    before = con.total_changes
+    con.executemany("INSERT INTO wa_messages(id,group_name,grp,kind,time,who,text,chat_id,author,from_me,mtype,quoted_id) "
+                    "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET chat_id=COALESCE(excluded.chat_id,chat_id), "
+                    "author=COALESCE(excluded.author,author), from_me=COALESCE(excluded.from_me,from_me), "
+                    "mtype=COALESCE(excluded.mtype,mtype), quoted_id=COALESCE(excluded.quoted_id,quoted_id), "
+                    "kind=excluded.kind, group_name=excluded.group_name, text=excluded.text", rows)
+    new = con.total_changes - before
+    for p in places:
+        k = p.get("kind")
+        auto = k if k in WA_KINDS else ("direct" if not p.get("is_group") else "other")
+        last = datetime.fromtimestamp(p["last"], timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if p.get("last") else None
+        upsert_place(con, "whatsapp", p["chat_id"], p.get("name") or p["chat_id"], auto, last,
+                     {"is_group": bool(p.get("is_group")), "members": p.get("members"), "archived": bool(p.get("archived")),
+                      "community": bool(p.get("community"))})
+    if places:
+        con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('wa_places_at',?)", (now_iso(),))
+    run(con, "whatsapp", True, f"{len(rows)} messages received ({new} new or updated), {len(places)} chats listed, {bad} unreadable")
+    con.commit(); con.close()
+    return {"ok": True, "received": len(rows), "places": len(places)}
+
+# ---------- pages (same look as the IFA Upwork dashboard) ----------
+E = html.escape
+IST = timezone(timedelta(hours=5, minutes=30))
+PLAT = {"whatsapp": "WhatsApp", "telegram": "Telegram", "todoist": "Todoist", "upwork": "Upwork", "crm": "CRM"}
+PLAT_TONE = {"whatsapp": "t1", "telegram": "t2", "todoist": "t3", "upwork": "t0", "crm": "t4"}
+SEV = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
+ICON = {
+    "home": '<svg viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></svg>',
+    "alert": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5M12 16h.01"/></svg>',
+    "list": '<svg viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><path d="M4.5 6.5l1 1 2-2M4.5 12l1 1 2-2M4.5 17.5l1 1 2-2"/></svg>',
+    "eye": '<svg viewBox="0 0 24 24"><path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+    "card": '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 15v-3M12 15V9M16 15v-5"/></svg>',
+    "chat": '<svg viewBox="0 0 24 24"><path d="M5 18.5l-1 2 .2-4A7.5 7.5 0 1 1 7.5 19z"/><path d="M8.5 11h7M8.5 14h4"/></svg>',
+    "menu": '<svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
+    "clock": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>',
+    "send": '<svg viewBox="0 0 24 24"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></svg>',
+    "check": '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg>',
+    "brief": '<svg viewBox="0 0 24 24"><rect x="3.5" y="7" width="17" height="12.5" rx="2"/><path d="M9 7V5.5A1.5 1.5 0 0 1 10.5 4h3A1.5 1.5 0 0 1 15 5.5V7M3.5 12.5h17"/></svg>',
+    "crm": '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="2"/><circle cx="9" cy="11" r="2.2"/><path d="M5.8 16.2c.6-1.6 1.8-2.4 3.2-2.4s2.6.8 3.2 2.4M14.5 10h3.5M14.5 13.5h3.5"/></svg>',
+    "ext": '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9"/><path d="M18 14v4.5a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H10"/></svg>',
+    "back": '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>',
+    "broom": '<svg viewBox="0 0 24 24"><path d="M4 20h16M7 20l1.5-6h7L17 20M12 14V4"/></svg>',
+    "gear": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg>',
+    "tag": '<svg viewBox="0 0 24 24"><path d="M3.5 12.5V4.5a1 1 0 0 1 1-1h8l8 8-9 9z"/><circle cx="8" cy="8" r="1.4"/></svg>',
+    "coin": '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M14.5 9.2c-.5-.8-1.4-1.2-2.5-1.2-1.4 0-2.5.8-2.5 2s1.1 1.6 2.5 2 2.5.8 2.5 2-1.1 2-2.5 2c-1.1 0-2-.4-2.5-1.2M12 6.5V8M12 16v1.5"/></svg>',
+    "file": '<svg viewBox="0 0 24 24"><path d="M6 3.5h8l4 4v13H6z"/><path d="M14 3.5v4h4M9 12h6M9 15.5h6"/></svg>',
+    "refresh": '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></svg>',
+}
+
+FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#16162a"/>'
+           '<path d="M9 21V11M14 21l4-10 4 10M15.5 17.5h5" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
+
+def page(title, body, user=None, active="", counts=None):
+    return clean(_page(title, body, user, active, counts))
+
+def _page(title, body, user=None, active="", counts=None):
+    """Sidebar shell like the old dashboard. Health of each source sits at the bottom of the sidebar."""
+    if user is None:
+        return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                f'<meta name="robots" content="noindex"><title>{E(title)} · IFA Monitoring</title>'
+                f'<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
+                f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v=9"></head><body>{body}</body></html>')
+    counts = counts or {}
+    try:
+        h = coverage.health(db(), datetime.now(timezone.utc))
+    except Exception:
+        h = []
+    nav = lambda href, key, icon, label, extra="": (f'<a href="{href}" class="{"on" if active == key else ""}">{ICON[icon]}{E(label)}{extra}</a>')
+    nd = counts.get("not_done")
+    side = (
+        '<aside class="side" id="side"><div class="topbar"><div class="brand"><span class="wordmark">IFA</span><span class="app">Monitoring</span></div>'
+        f'<button class="menu-btn" type="button" aria-label="Menu" onclick="document.getElementById(\'side\').classList.toggle(\'open\')">{ICON["menu"]}</button></div>'
+        '<div class="brand"><span class="wordmark">IFA</span><span class="app">Monitoring</span></div><nav class="nav">'
+        + nav("/", "notdone", "alert", "Not done", f'<span class="count">{nd}</span>' if nd else "")
+        + nav("/v1", "v1", "card", "V1 checks")
+        + nav("/coverage", "coverage", "eye", "What we read")
+        + '<div class="nav-label">Development</div>'
+        + nav("/checks", "checks", "list", "Checks", '<span class="devtag">DEV</span>')
+        + '</nav><div class="side-foot"><div class="health">'
+        + "".join(f'<span title="{E(x["why"] or x["detail"] or "")}"><i class="{"" if x["ok"] else "bad"}"></i>{E(x["label"])} · {E(x["ago"])}</span>' for x in h)
+        + '</div>' + (f'<div style="margin-top:8px">Signed in as <b style="color:var(--ink)">{E(user)}</b> · <a href="/logout">Log out</a></div>' if user != "open access" else "")
+        + '</div></aside>')
+    return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f'<meta name="robots" content="noindex"><meta name="theme-color" content="#ffffff"><title>{E(title)} · IFA Monitoring</title>'
+            f'<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+            f'<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
+            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v=9"></head><body><div class="shell">{side}<main class="main">{body}</main></div></body></html>')
+
+def login_page(err=""):
+    e = f'<div class="alert">{E(err)}</div>' if err else ""
+    return page("Sign in", f'<div class="login-wrap"><div class="card login"><span class="wordmark">IFA</span><h1>Sign in</h1>'
+                f'<p class="mut">Monitoring</p>{e}<form method="post" action="/login"><div class="field"><label>User name</label>'
+                '<input type="text" name="u" autocomplete="username" required></div><div class="field"><label>Password</label>'
+                '<input type="password" name="p" autocomplete="current-password" required></div><button class="btn" style="width:100%">Sign in</button></form></div></div>')
+
+def setup_page(tok, user, err=""):
+    e = f'<div class="alert">{E(err)}</div>' if err else ""
+    return page("Set password", f'<div class="login-wrap"><div class="card login"><span class="wordmark">IFA</span><h1>Set your password</h1>'
+                f'<p class="mut">User name: <b>{E(user)}</b></p>{e}<form method="post" action="/setup"><input type="hidden" name="t" value="{E(tok)}">'
+                '<div class="field"><label>New password (10 or more characters)</label><input type="password" name="p" minlength="10" autocomplete="new-password" required></div>'
+                '<div class="field"><label>Same again</label><input type="password" name="p2" minlength="10" autocomplete="new-password" required></div>'
+                '<button class="btn" style="width:100%">Save and sign in</button></form></div></div>')
+
+def cat_lookup(con):
+    """(platform, key) -> (category, project). Todoist tasks map to their project."""
+    places = {(r[0], r[1]): (r[2] or "Unsorted", r[3] or r[4] or "") for r in
+              con.execute("SELECT platform, key, category, project, name FROM places")}
+    task_proj = dict(con.execute("SELECT id, project_id FROM td_items").fetchall())
+    def get(platform, key):
+        if (platform, key) in places: return places[(platform, key)]
+        if platform == "todoist" and task_proj.get(key) and ("todoist", task_proj[key]) in places:
+            return places[("todoist", task_proj[key])]
+        return ("Unsorted", "")
+    return get
+
+def stat(big, label, sub="", cls="", href=None):
+    inner = f'<div class="big {cls}">{big}</div><div class="lbl">{E(label)}</div>' + (f'<div class="sub">{E(sub)}</div>' if sub else "")
+    return f'<a class="card stat" href="{href}" style="color:inherit;text-decoration:none">{inner}</a>' if href else f'<div class="card stat">{inner}</div>'
+
+def age_text(since):
+    if not since: return ""
+    h = (datetime.now(timezone.utc) - since).total_seconds() / 3600
+    return f"{int(h)} h" if h < 48 else f"{int(h // 24)} days"
+
+def item_html(m):
+    since = coverage._t(m["since"])
+    when = since.astimezone(IST).strftime("%d %b, %H:%M") if since else ""
+    ai = ' <span class="chip brand">AI</span>' if (m["rule"] or "").startswith("ai_") else ""
+    who = (f'Assigned to <b>{E(m["assignee"])}</b>' if m["assignee"] else ("<b>Unassigned</b>" if m["platform"] == "todoist" else ""))
+    ev = f'<div class="quote">“{E(m["evidence"])}”</div>' if m["evidence"] else ""
+    link = f'<a class="btn sm ghost" href="{E(m["link"])}" target="_blank" rel="noopener">Open</a>' if m["link"] else ""
+    where = E(m["place_name"] or "")
+    return (f'<div class="row"><div class="av {PLAT_TONE.get(m["platform"], "t0")}">{E(PLAT.get(m["platform"], "?")[0])}</div>'
+            f'<div><div class="who"><span>{E(m["title"])}</span>{ai}</div>'
+            f'<div class="line2">{where} · since {E(when)} IST{(" · " + who) if who else ""}</div>'
+            f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
+            f'<div class="side-r"><span class="chip {E(m["severity"])}">{E(m["severity"])}</span>'
+            f'<span class="chip grey">{E(age_text(since))}</span>{link}</div></div>')
+
+def v1_category(con):
+    """(platform, name) -> category, for the home page category tabs."""
+    cat = {}
+    for p, n, c in con.execute("SELECT platform, name, category FROM places"):
+        cat[(p, (n or "").strip())] = c or "Unsorted"
+    def get(m):
+        if m["platform"] == "crm": return "Sales"
+        return cat.get((m["platform"], (m["place"] or "").strip()), "Unsorted")
+    return get
+
+def v1_item(m, show_open=True):
+    since = coverage._t(m["since"])
+    when = since.astimezone(IST).strftime("%d %b, %H:%M") if since else ""
+    ev = f'<div class="quote">{E(m["evidence"])}</div>' if m["evidence"] else ""
+    lnk = (f'<a class="btn sm ghost" href="{E(m["link"])}" target="_blank" rel="noopener">{ICON["ext"]}Open</a>' if m["link"] and show_open else "")
+    dup = ' <span class="chip grey">counted once with the same client</span>' if m.get("dup_of") else ""
+    import v1
+    return (f'<div class="row"><div class="av pl">{ICON[PICON.get(m["platform"], "file")]}</div>'
+            f'<div><div class="who"><span>{E(m["title"])}</span>{dup}</div>'
+            f'<div class="line2">{E(m["place"])} · whose miss: <b>{E(m["owner"] or "")}</b></div>'
+            f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
+            f'<div class="side-r"><span class="chip cno">{E(("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"]))}</span>'
+            f'<span class="chip grey">{E(age_text(since))}</span>{lnk}</div></div>')
+
+def misses_page(user, role, tab, catf="all"):
+    d = v1_data(); v1 = d.v1
+    con = db(); getcat = v1_category(con)
+    closed = con.execute("SELECT count(*) FROM v1_misses WHERE closed_at >= ? AND COALESCE(kind,'miss')='miss' AND check_no!=23",
+                         ((datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),)).fetchone()[0]
+    con.close()
+    allmain = [m for no in v1.CHECKS if no != 23 for m in d.counted(no)]
+    for m in allmain: m["category"] = getcat(m)
+    back = [m for m in d.rows if m.get("kind") == "cleanup"]
+    for m in back: m["category"] = getcat(m)
+    main = allmain if catf == "all" else [m for m in allmain if m["category"] == catf]
+    waiting = len({m["place"] for m in allmain if m["check_no"] in (5, 10, 13, 19)})
+    mins = int((datetime.now(timezone.utc) - coverage._t(d.rr["at"])).total_seconds() // 60) if d.rr else None
+    when = "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
+    out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
+           f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>']
+    out += [f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}. '
+            f'The list may be incomplete. <a href="/coverage">What we read</a></div>' for h in d.health]
+    out.append('<div class="grid g4">')
+    out.append(stat(len(allmain), "Not done", "counted today, since 1 Dec", "late" if allmain else "ok"))
+    out.append(stat(waiting, "Clients waiting", "chats and rooms with no real reply"))
+    out.append(stat(len(back), "Old backlog", "late before 1 Dec or before switch-on, not counted", href="/v1?c=cleanup"))
+    out.append(stat(closed, "Closed in 24 h", "replied, done or moved", "ok" if closed else ""))
+    out.append('</div>')
+    qc = "&cat=" + urllib.parse.quote(catf)
+    ptabs = [("all", f"All ({len(main)})")] + [(p, f"{n} ({sum(m['platform'] == p for m in main)})") for p, n in PLAT.items()]
+    order = list(categorize.CATEGORIES) + [c for c in sorted({m["category"] for m in allmain}) if c not in categorize.CATEGORIES]
+    cats = [("all", f"All categories ({len(allmain)})")] + [(c, f"{c} ({sum(m['category'] == c for m in allmain)})") for c in order
+                                                            if any(m["category"] == c for m in allmain)]
+    out.append('<div class="filters" style="margin-bottom:10px"><div class="tabs">' +
+               "".join(f'<a class="{"on" if k == tab else ""}" href="/?tab={k}{qc}">{E(v)}</a>' for k, v in ptabs) + '</div></div>')
+    out.append('<div class="tabs wrap" style="margin-bottom:16px">' +
+               "".join(f'<a class="{"on" if k == catf else ""}" href="/?tab={tab}&cat={urllib.parse.quote(k)}">{E(v)}</a>' for k, v in cats) + '</div>')
+    for p, pname in PLAT.items():
+        if tab not in ("all", p): continue
+        mine = sorted([m for m in main if m["platform"] == p], key=lambda m: (m["category"], m["check_no"], m["since"] or ""))
+        out.append(f'<div class="card"><div class="sec-head">{ICON[PICON.get(p, "file")]}<h2>{E(pname)}</h2>'
+                   f'<span class="pill">{len(mine)}</span><span class="hint">not done</span></div>')
+        if not mine:
+            out.append('<div class="empty">Nothing missed here.</div></div>'); continue
+        for c in order:
+            inc = [m for m in mine if m["category"] == c]
+            if not inc: continue
+            out.append(f'<div class="cat-head">{E(c)} <span class="pill">{len(inc)}</span></div><div class="rows">'
+                       + "".join(v1_item(m) for m in inc) + '</div>')
+        out.append('</div>')
+    if tab == "all":
+        lst = sorted(back if catf == "all" else [m for m in back if m["category"] == catf], key=lambda m: m["since"] or "")
+        if lst:
+            out.append(f'<details class="more card"><summary><div class="sec-head">{ICON["broom"]}<h2>Old backlog</h2>'
+                       f'<span class="pill">{len(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="right small">Show</span></div></summary>'
+                       '<div class="rows">' + "".join(v1_item(m) for m in lst) + '</div></details>')
+    out.append('<p class="mut small" style="margin-top:18px">Items close by themselves when the reply is sent, the card is done or moved. '
+               'Plain rules only: the AI checks are off until approved.</p>')
+    return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)})
+
+RES = {"done": ("ok", "Done"), "ok": ("ok", "Fine"), "not_done": ("late", "Not done"), "review": ("warn", "Review"),
+       "at_risk": ("warn", "At risk"), "skipped": ("grey", "Skipped")}
+
+def v1_data():
+    import v1
+    con = db()
+    rows = [dict(r) for r in con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL ORDER BY since")]
+    checked = {r[0]: (r[1], r[2]) for r in con.execute("SELECT check_no, checked, note FROM v1_checked")}
+    rr = con.execute("SELECT at, ok, detail FROM runs WHERE source='v1'").fetchone()
+    st = dict(con.execute("SELECT k, v FROM state WHERE k IN ('v1_missing_chats','v1_cost_test')").fetchall())
+    cats = [dict(r) for r in con.execute("SELECT * FROM v1_categories ORDER BY platform, category, name")]
+    sets = [dict(r) for r in con.execute("SELECT * FROM v1_settings")]
+    try:
+        health = [h for h in coverage.health(con, datetime.now(timezone.utc)) if not h["ok"]]
+    except Exception:
+        health = []
+    con.close()
+    day_ago = (datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    d = type("D", (), {})()
+    d.v1, d.rows, d.checked, d.rr, d.cats, d.sets, d.health, d.day_ago = v1, rows, checked, rr, cats, sets, health, day_ago
+    d.miss = json.loads(st.get("v1_missing_chats") or "[]"); d.cost = json.loads(st.get("v1_cost_test") or "null")
+    d.counted = lambda no: [m for m in rows if m["check_no"] == no and not m.get("dup_of") and
+                            ((m.get("kind") or "miss") == "miss" or (no == 23 and m["since"] >= day_ago))]
+    return d
+
+PICON = {"whatsapp": "chat", "telegram": "send", "todoist": "check", "upwork": "brief", "crm": "crm"}
+GROUPS = [("Client chats", (5, 10, 11, 13)), ("CRM", (4, 14, 15, 16, 17, 18)), ("Upwork", (19, 22)), ("Todoist", (23, 24, 25, 26))]
+REFRESH = [("WhatsApp", "every 30 min, while the IFA WhatsApp Web tab is open in Chrome"), ("Telegram", "every 5 min"),
+           ("Todoist", "every 10 min (full read every 6 h, completed tasks hourly)"), ("Upwork", "every 10 min"),
+           ("V1 checks", "every 30 min"), ("AI checks", "off until approved")]
+
+def clean(s):
+    return (s or "").replace(" \u2014 ", " - ").replace("\u2014", "-").replace("\u2013", "-").replace("\u201c", "&quot;").replace("\u201d", "&quot;").replace("\u2019", "'")
+
+def v1_page(user, c):
+    d = v1_data(); v1 = d.v1
+    tabs = [("all", "Checks", "card"), ("cleanup", "Cleanup list", "broom"), ("cats", "Categories", "tag"), ("cost", "AI cost test", "coin"),
+            ("settings", "Settings", "gear")]
+    cur = "all" if c.isdigit() else c
+    nav = ('<div class="seg">' + "".join(f'<a class="{"on" if cur == k else ""}" href="/v1?c={k}">{ICON[i]}<span>{E(l)}</span></a>' for k, l, i in tabs) + '</div>')
+    faults = "".join(f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}.</div>'
+                     for h in d.health)
+    back = f'<a class="crumb" href="/v1">← All checks</a>'
+    if c.isdigit() and int(c) in v1.CHECKS:
+        no = int(c)
+        items = [m for m in d.rows if m["check_no"] == no and (m.get("kind") or "miss") != "cleanup"]
+        items.sort(key=lambda m: (bool(m.get("dup_of")), m["since"] or ""))
+        if no == 23: items.sort(key=lambda m: m["since"] or "", reverse=True)
+        n = len(d.counted(no))
+        body = (f'{back}<div class="card"><div class="sec-head"><h2>{E(v1.LABEL(no))}. {E(v1.CHECKS[no][1])}</h2>'
+                f'<span class="pill">{n}</span><span class="hint">{"changed in 24 h" if no == 23 else "counted"}</span></div>'
+                f'<p class="mut small pad">{n} counted. Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}. Whose miss: {E(v1.CHECKS[no][2])}. '
+                f'Area: {E(v1.CHECKS[no][0])}.</p><div class="rows">'
+                + ("".join(v1_item(m) for m in items) or '<div class="empty">Nothing open.</div>') + '</div></div>')
+    elif c.isdigit() and int(c) in v1.NOT_LIVE:
+        no = int(c)
+        body = (f'{back}<div class="card"><div class="sec-head"><h2>{no}. Not live</h2><span class="pill">0</span></div>'
+                f'<p class="pad">{E(v1.NOT_LIVE[no])}</p></div>')
+    elif c == "cleanup":
+        items = sorted([m for m in d.rows if m.get("kind") == "cleanup"], key=lambda m: m["since"] or "")
+        body = (f'<div class="card"><div class="sec-head">{ICON["broom"]}<h2>Cleanup list</h2><span class="pill">{len(items)}</span>'
+                f'<span class="hint">not counted</span></div><p class="mut small pad">Cards late before 1 Dec, and cards with no owner or date '
+                f'added before switch-on (rule 55). Listed once for the team to tidy up. The home page calls this the old backlog: same list, same number.</p>'
+                f'<div class="rows">' + ("".join(v1_item(m) for m in items) or '<div class="empty">Nothing to clean up.</div>') + '</div></div>')
+    elif c == "cats":
+        from collections import Counter
+        cnt = Counter((x["platform"], x["category"]) for x in d.cats)
+        summ = "".join(f'<span class="chip grey">{E(p.title())}: {E(k)} {n}</span>' for (p, k), n in sorted(cnt.items()))
+        rows = "".join(f'<tr><td><span class="pcell">{ICON[PICON.get(x["platform"], "file")]}{E(x["platform"].title())}</span></td><td>{E(x["name"])}</td>'
+                       f'<td><span class="chip {"ok" if x["category"] == "Active client" else "info" if x["category"] == "Lead" else "grey"}">{E(x["category"])}</span></td>'
+                       f'<td class="mut small">{E(x["reason"])}</td></tr>' for x in d.cats)
+        body = (f'<div class="card"><div class="sec-head">{ICON["tag"]}<h2>Categories</h2><span class="pill">{len(d.cats)}</span></div>'
+                f'<p class="mut small pad">Telegram groups and Upwork rooms. Suggested from the CRM card, the group name and the Upwork stage; '
+                f'unsorted rooms get the sales rules until confirmed.</p><div class="chips pad">{summ}</div>'
+                f'<div class="tblwrap"><table class="dt"><thead><tr><th>Platform</th><th>Name</th><th>Category</th><th>Basis</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
+    elif c == "cost":
+        x = d.cost
+        if not x:
+            body = '<div class="card"><div class="empty">Not measured yet.</div></div>'
+        else:
+            rows = "".join(f'<tr><td>{E(y["day"])}</td><td class="r">{y["messages"]}</td><td class="r">{y["in"]:,}</td><td class="r">{y["out"]:,}</td></tr>' for y in x["days"])
+            body = ('<div class="grid g3">' + stat(x["msgs_per_day"], "Client messages a day", "after removing emoji, ok, thanks, media")
+                    + stat("{:,}".format(x["tokens_month"]), "AI tokens a month", "one call a day; estimate 150,000 to 300,000")
+                    + stat("$" + str(x["usd_month"]), "Cost a month", "paid plan; $0 on the Groq free plan") + '</div>'
+                    f'<div class="card"><div class="sec-head">{ICON["coin"]}<h2>AI cost test, last 14 days</h2></div>'
+                    f'<p class="mut small pad">{E(x["note"])} Stage 2 stays off until Anmol approves it.</p>'
+                    f'<div class="tblwrap"><table class="dt"><thead><tr><th>Day</th><th class="r">Messages kept</th><th class="r">Tokens in</th><th class="r">Tokens out</th></tr></thead><tbody>{rows}</tbody></table></div></div>')
+    elif c == "settings":
+        rows = "".join(f'<div class="srow"><label for="s_{E(s["k"])}">{E(s["note"])}</label><input id="s_{E(s["k"])}" type="text" name="{E(s["k"])}" value="{E(s["v"])}"></div>' for s in d.sets)
+        ref = "".join(f'<div class="srow ro"><span>{E(k)}</span><span class="mut">{E(v)}</span></div>' for k, v in REFRESH)
+        body = (f'<div class="card"><div class="sec-head">{ICON["gear"]}<h2>Settings</h2></div><p class="mut small pad">Limits used by the checks (rule 43). '
+                f'Changes apply on the next run.</p><form method="post" action="/v1/settings" class="sform">{rows}<div class="sact"><button class="btn">Save changes</button></div></form></div>'
+                f'<div class="card"><div class="sec-head">{ICON["refresh"]}<h2>Data refresh</h2></div>{ref}</div>')
+    else:
+        live = [no for no in v1.CHECKS if no < 100]
+        total = sum(len(d.counted(no)) for no in live if no != 23)
+        rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 100)
+        cleanup = sum(1 for m in d.rows if m.get("kind") == "cleanup")
+        def crow(no, cls="row"):
+            n = len(d.counted(no))
+            return (f'<a class="{cls}" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
+                    f'<div><div class="who"><span>{E(v1.CHECKS[no][1])}</span></div><div class="line2">{E(v1.CHECKS[no][0])} · whose miss: {E(v1.CHECKS[no][2])}</div>'
+                    f'<div class="line2 small">Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}</div></div>'
+                    f'<div class="side-r"><span class="chip {"late" if n and no != 23 else "info" if n else "grey"}">{n} {"changed in 24 h" if no == 23 else "counted"}</span></div></a>')
+        groups = ""
+        for g, nos in GROUPS:
+            groups += (f'<div class="card"><div class="sec-head"><h2>{E(g)}</h2><span class="pill">{sum(len(d.counted(n)) for n in nos if n != 23 and n < 100)}</span></div>'
+                       f'<div class="rows">' + "".join(crow(n) for n in nos if n < 100) + '</div></div>')
+        rules = "".join(crow(n, "row rule") for n in v1.CHECKS if n > 100)
+        notlive = "".join(f'<a class="nl" href="/v1?c={no}"><span class="chip grey">{no}</span>{E(v1.NOT_LIVE[no])}</a>' for no in sorted(v1.NOT_LIVE))
+        body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below; each repeats daily", "late" if total else "")
+                + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
+                + stat(rules_n, "Todoist rule misses", "rules 7 and 19, counted on the home page too")
+                + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
+                f'<p class="mut small">Not done on the home page = {total} check misses + {rules_n} Todoist rule misses (rules 7 and 19 are different from '
+                f'the 30 checks, so they are shown on their own below).</p>'
+                + groups + f'<div class="card"><div class="sec-head"><h2>Todoist rules</h2><span class="pill">{rules_n}</span></div><div class="rows">{rules}</div></div>'
+                f'<div class="card"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span></div><div class="nlist">{notlive}</div>'
+                + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</div>')
+    when = (coverage._t(d.rr["at"]).astimezone(IST).strftime("%d %b, %H:%M") + " IST") if d.rr else "not yet"
+    head = (f'<div class="head"><div><h1>V1 checks</h1><p class="ref">{ICON["refresh"]}Updated {E(when)}. Refreshes every 30 min. Read only.</p></div>'
+            f'<div class="tools"><a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>')
+    return page("V1 checks", head + faults + nav + body, user, "v1")
+
+def v1_report():
+    d = v1_data(); v1 = d.v1
+    now = datetime.now(timezone.utc).astimezone(IST)
+    out = [f"IFA daily misses report, {now.strftime('%d %b %Y')} (read only)", ""]
+    for h in d.health:
+        out.append(f"SYSTEM FAULT (not a person's miss): {h['label']} feed silent for {h['ago']}")
+    if d.health: out.append("")
+    total = sum(len(d.counted(no)) for no in v1.CHECKS if no != 23)
+    out.append(f"Not done today: {total} (V1 checks and Todoist rules 7 and 19)"); out.append("")
+    for no, (area, what, whose) in v1.CHECKS.items():
+        items = d.counted(no)
+        out.append(f"{v1.LABEL(no)}. {clean(what)} [{area}]: {len(items)}")
+        for m in items[:30]:
+            out.append(f"   - {clean(m['place'])}: {clean(m['title'])} (whose miss: {m['owner']})")
+        if len(items) > 30: out.append(f"   … and {len(items) - 30} more on the dashboard")
+    cl = sum(1 for m in d.rows if m.get("kind") == "cleanup")
+    if cl: out += ["", f"Cleanup list (not counted, rule 55): {cl} old cards. https://monitoring.insightfusionanalytics.com/v1?c=cleanup"]
+    out += ["", "Dashboard: https://monitoring.insightfusionanalytics.com/v1"]
+    return "\n".join(out)
+
+def checks_page(user, plat, res, q):
+    con = db()
+    rr = con.execute("SELECT at FROM runs WHERE source='rules'").fetchone()
+    summ = {}
+    for r in con.execute("SELECT platform, result, count(*) FROM check_log GROUP BY 1, 2"):
+        summ.setdefault(r[0], {})[r[1]] = r[2]
+    where, args = ["1=1"], []
+    if plat != "all": where.append("platform=?"); args.append(plat)
+    if res != "all": where.append("result=?"); args.append(res)
+    if q: where.append("(place_name LIKE ? OR detail LIKE ?)"); args += [f"%{q}%", f"%{q}%"]
+    rows = con.execute(f"SELECT * FROM check_log WHERE {' AND '.join(where)} ORDER BY CASE result WHEN 'not_done' THEN 0 WHEN 'review' THEN 1 "
+                       f"WHEN 'at_risk' THEN 2 WHEN 'ok' THEN 3 WHEN 'done' THEN 4 ELSE 5 END, platform, place_name LIMIT 2000", args).fetchall()
+    total = con.execute(f"SELECT count(*) FROM check_log WHERE {' AND '.join(where)}", args).fetchone()[0]
+    get = cat_lookup(con)
+    nd = con.execute("SELECT count(*) FROM misses WHERE closed_at IS NULL AND status='open' AND backlog=0").fetchone()[0]
+    con.close()
+    tot = {k: sum(s.get(k, 0) for s in summ.values()) for k in ("done", "ok", "not_done", "review", "at_risk", "skipped")}
+    out = ['<div class="head"><div><h1>Checks</h1><p>Every check the system ran on its last run '
+           f'({coverage.ago(rr["at"]) if rr else "never"}) and its result, so any number can be traced back. '
+           'Development only: hidden once approved.</p></div></div>']
+    out.append('<div class="grid g4">')
+    out.append(stat(f'{sum(tot.values()):,}', "Checks run", "one per chat or task, per check"))
+    out.append(stat(f'{tot["done"] + tot["ok"]:,}', "Done or fine", "answered, completed or not due yet", "ok"))
+    out.append(stat(f'{tot["not_done"]:,}', "Not done", "includes old backlog", "late"))
+    out.append(stat(f'{tot["review"] + tot["at_risk"]:,}', "Review or at risk"))
+    out.append('</div>')
+    out.append(f'<div class="card"><div class="sec-head">{ICON["card"]}<h2>By platform</h2></div><div class="tbl-wrap"><table>'
+               '<thead><tr><th>Platform</th><th class="r">Checked</th><th class="r">Done / fine</th><th class="r">Not done</th>'
+               '<th class="r">Review</th><th class="r">At risk</th><th class="r">Skipped</th></tr></thead><tbody>')
+    for p, pname in PLAT.items():
+        s = summ.get(p, {}); n = sum(s.values())
+        out.append(f'<tr><td><a href="/checks?p={p}"><b>{pname}</b></a></td><td class="r num">{n:,}</td><td class="r num">{s.get("done", 0) + s.get("ok", 0):,}</td>'
+                   f'<td class="r num"><a href="/checks?p={p}&r=not_done">{s.get("not_done", 0):,}</a></td><td class="r num">{s.get("review", 0):,}</td>'
+                   f'<td class="r num">{s.get("at_risk", 0):,}</td><td class="r num">{s.get("skipped", 0):,}</td></tr>')
+    out.append('</tbody></table></div></div>')
+    opt = lambda cur, vals: "".join(f'<option value="{k}"{" selected" if k == cur else ""}>{E(v)}</option>' for k, v in vals)
+    out.append(f'<div class="card"><div class="sec-head">{ICON["list"]}<h2>Every check</h2><span class="pill">{total:,}</span>'
+               f'<span class="hint">{"showing the first 2,000" if total > 2000 else ""}</span></div>'
+               f'<form method="get" action="/checks" class="filters pad" style="padding-bottom:0">'
+               f'<select name="p">{opt(plat, [("all", "All platforms")] + list(PLAT.items()))}</select>'
+               f'<select name="r">{opt(res, [("all", "All results")] + [(k, v[1]) for k, v in RES.items()])}</select>'
+               f'<input type="text" name="q" value="{E(q)}" placeholder="Search chat, task or text" style="max-width:280px">'
+               f'<button class="btn sm">Show</button></form>'
+               '<div class="tbl-wrap" style="margin-top:12px"><table><thead><tr><th>Platform</th><th>Category › project</th><th>Chat or task</th>'
+               '<th>Check</th><th>Result</th><th class="hide-sm">Why</th></tr></thead><tbody>')
+    for r in rows:
+        cls, lab = RES.get(r["result"], ("grey", r["result"]))
+        cat, proj = get(r["platform"], r["place_key"])
+        out.append(f'<tr><td>{E(PLAT.get(r["platform"], r["platform"]))}</td><td class="small">{E(cat)}{"<br><span class=mut>" + E(proj) + "</span>" if proj else ""}</td>'
+                   f'<td>{E(r["place_name"] or r["place_key"])}</td><td class="small mut">{E(r["check_name"])}</td>'
+                   f'<td><span class="chip {cls}">{E(lab)}</span></td><td class="small mut hide-sm">{E(r["detail"])}</td></tr>')
+    out.append('</tbody></table></div></div>')
+    return page("Checks", "".join(out), user, "checks", {"not_done": nd})
+
+def coverage_page(user, role, tab):
+    s = coverage.summary()
+    con2 = db()
+    catmap = {(x[0], x[1]): (x[2], x[3], x[4], x[5]) for x in con2.execute("SELECT platform, key, category, project, cat_reason, cat_by FROM places")}
+    nd = con2.execute("SELECT count(*) FROM misses WHERE closed_at IS NULL AND status='open' AND backlog=0").fetchone()[0]
+    con2.close()
+    t, rows = s["tot"], s["rows"]
+    out = ['<div class="head"><div><h1>What we read</h1><p>Every platform, group, chat and project the system reads, its category and its health. '
+           f'Updated {s["now"].astimezone(IST).strftime("%d %b, %H:%M")} IST.</p></div></div>']
+    out.append('<div class="grid g4">')
+    out.append(stat(f'{t["sources_ok"]} of {t["sources"]}', "Sources sending data", "", "ok" if t["sources_ok"] == t["sources"] else "late"))
+    out.append(stat(f'{t["expected_ok"]} of {t["expected"]}', "Checklist places covered", f'{t["checks_covered"]} of {t["checks"]} checks'))
+    out.append(stat(t["reading"], "Places being read", f'{t["active"]} active in the last 14 days'))
+    out.append(stat(t["decide"] + t["bad"], "Need attention", "not read, or not sorted", "late" if t["decide"] + t["bad"] else "ok", "/coverage?tab=decide"))
+    out.append('</div>')
+    probs = [f'<b>{E(h["label"])}</b>: {E(h["why"])}' for h in s["health"] if not h["ok"]]
+    probs += [f'<b>{E(e["name"])}</b>: {E(e["text"])}' for e in s["expected"] if e["state"] == "bad"]
+    probs += [f'<b>{E(r["name"])}</b> ({E(r["platform"].title())}): {E(r["status_text"])}' for r in rows if r["status"] == "bad"]
+    if probs:
+        out.append('<div class="alert"><b>Not being read right now</b><ul style="margin:6px 0 0;padding-left:18px">' + "".join(f"<li>{p}</li>" for p in probs) + '</ul></div>')
+    out.append(f'<div class="card"><div class="sec-head">{ICON["home"]}<h2>Sources</h2></div><div class="tbl-wrap"><table><thead><tr><th>Platform</th>'
+               '<th>Status</th><th>Last data</th><th class="r">Saved</th><th class="hide-sm">Last run</th></tr></thead><tbody>')
+    for h in s["health"]:
+        n = s["counts"][h["platform"]]
+        unit = "open tasks" if h["platform"] == "todoist" else "messages"
+        out.append(f'<tr><td><b>{E(h["label"])}</b></td><td><span class="chip {"ok" if h["ok"] else "late"}">{"Receiving" if h["ok"] else "Problem"}</span></td>'
+                   f'<td>{E(h["ago"])}</td><td class="r num">{n:,} {unit}</td><td class="small mut hide-sm">{E(h["why"] or h["detail"])}</td></tr>')
+    out.append('</tbody></table></div></div>')
+    out.append(f'<div class="card"><div class="sec-head">{ICON["card"]}<h2>Checklist places (phase 1)</h2></div><div class="tbl-wrap"><table>'
+               '<thead><tr><th>Checklist place</th><th class="r">Checks</th><th>Status</th><th class="hide-sm">Found</th></tr></thead><tbody>')
+    stc = {"ok": "ok", "bad": "late", "decide": "warn", "off": "grey"}
+    for e in s["expected"]:
+        found = ", ".join(e["found"][:6]) + (f" and {len(e['found']) - 6} more" if len(e["found"]) > 6 else "")
+        out.append(f'<tr><td>{E(e["name"])}</td><td class="r num">{e["checks"]}</td><td><span class="chip {stc.get(e["state"], "grey")}">{E(e["text"])}</span></td>'
+                   f'<td class="small mut hide-sm">{E(found) or "–"}</td></tr>')
+    out.append('</tbody></table></div></div>')
+    tabs = [("all", "All"), ("unsorted_cat", "No category"), ("decide", "Needs a decision"), ("bad", "Not read"), ("whatsapp", "WhatsApp"),
+            ("telegram", "Telegram"), ("todoist", "Todoist"), ("upwork", "Upwork"), ("off", "Left out")]
+    pick = {"unsorted_cat": lambda r: r["status"] != "off" and catmap.get((r["platform"], r["key"]), ("Unsorted",))[0] == "Unsorted",
+            "all": lambda r: r["status"] != "off", "decide": lambda r: r["status"] == "decide", "bad": lambda r: r["status"] == "bad",
+            "off": lambda r: r["status"] == "off"}
+    f = pick.get(tab, lambda r, tab=tab: r["platform"] == tab)
+    sel = [r for r in rows if f(r)]
+    order = {"bad": 0, "decide": 1, "ok": 2, "quiet": 3, "off": 4}
+    sel.sort(key=lambda r: (order[r["status"]], r["platform"], -(coverage._t(r["last"]).timestamp() if coverage._t(r["last"]) else 0)))
+    chip = {"ok": "ok", "quiet": "grey", "decide": "warn", "bad": "late", "off": "grey"}
+    out.append(f'<div class="card"><div class="sec-head">{ICON["eye"]}<h2>Every place</h2><span class="pill">{len(sel)}</span></div>'
+               '<div class="pad" style="padding-bottom:4px"><div class="tabs wrap">' +
+               "".join(f'<a class="{"on" if k == tab else ""}" href="/coverage?tab={k}">{E(v)}</a>' for k, v in tabs) + '</div></div>')
+    out.append('<div class="tbl-wrap"><table><thead><tr><th>Place</th><th>Platform</th><th>Category › project</th><th>Type</th><th>Status</th>'
+               '<th class="hide-sm">Last activity</th><th class="r hide-sm">Saved</th></tr></thead><tbody>')
+    for r in sel[:600]:
+        kinds = coverage.KINDS[r["platform"]]
+        if role == "admin" and r["kind"] != "archived":
+            cur = r["kind"] if any(r["kind"] == k for k, _ in kinds) else ""
+            opts = ('<option value="">Choose…</option>' if not cur else "") + "".join(
+                f'<option value="{k}"{" selected" if k == cur else ""}>{E(v)}</option>' for k, v in kinds)
+            typ = (f'<form method="post" action="/place" class="catform"><input type="hidden" name="platform" value="{E(r["platform"])}">'
+                   f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
+                   f'<select name="kind" onchange="this.form.submit()">{opts}</select></form>')
+        else:
+            typ = E(dict(kinds).get(r["kind"], r["kind"] or "–"))
+        cat, proj, why, by = catmap.get((r["platform"], r["key"]), ("Unsorted", "", "", ""))
+        if role == "admin":
+            copts = "".join(f'<option{" selected" if c == cat else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
+            catcell = (f'<form method="post" action="/place_cat" class="catform">'
+                       f'<input type="hidden" name="platform" value="{E(r["platform"])}"><input type="hidden" name="key" value="{E(r["key"])}">'
+                       f'<input type="hidden" name="tab" value="{E(tab)}"><select name="category">{copts}</select>'
+                       f'<input type="text" name="project" value="{E(proj or "")}" placeholder="Project">'
+                       f'<button class="btn sm ghost">Save</button></form><span class="mut small">{E("set by admin" if by == "admin" else why or "")}</span>')
+        else:
+            catcell = f'{E(cat or "")}{" › " + E(proj) if proj else ""}'
+        if r["platform"] == "todoist":
+            saved = f'{r["open_tasks"] or 0} open tasks'
+        elif r["n_all"] is None:
+            saved = "–"
+        else:
+            saved = f'{r["n_all"]:,}' + (f' ({r["n_today"]} today)' if r["n_today"] else "")
+        extra = ""
+        if r["platform"] == "whatsapp" and not r["info"].get("is_group", True): extra = '<span class="mut small">direct chat</span>'
+        if r["platform"] == "upwork" and r["info"].get("topic"): extra = f'<span class="mut small">{E(r["info"]["topic"][:90])}</span>'
+        out.append(f'<tr><td><b>{E(r["name"] or r["key"])}</b>{" <span class=\"chip info\">New</span>" if r["new"] else ""}{extra}</td>'
+                   f'<td>{E(PLAT.get(r["platform"], r["platform"]))}</td><td>{catcell}</td><td>{typ}</td><td><span class="chip {chip[r["status"]]}">{E(r["status_text"])}</span></td>'
+                   f'<td class="small mut hide-sm">{E(r["last_ago"])}</td><td class="r num small hide-sm">{E(saved)}</td></tr>')
+    if len(sel) > 600:
+        out.append(f'<tr><td colspan="7" class="mut">and {len(sel) - 600} more</td></tr>')
+    out.append('</tbody></table></div></div><p class="mut small" style="margin-top:14px">Inactive places are listed but not checked. '
+               '“Not IFA work” places are left out on purpose. Every change is logged.</p>')
+    return page("What we read", "".join(out), user, "coverage", {"not_done": nd})
+
+# ---------- server ----------
+class H(BaseHTTPRequestHandler):
+    server_version = "ifa-monitoring"
+
+    def send(self, code, body, ctype="text/html; charset=utf-8", headers=None):
+        b = body.encode() if isinstance(body, str) else body
+        self.send_response(code)
+        self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(b)))
+        self.send_header("X-Frame-Options", "DENY"); self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "same-origin")
+        if "Cache-Control" not in (headers or {}): self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Robots-Tag", "noindex, nofollow")
+        for k, v in (headers or {}).items(): self.send_header(k, v)
+        self.end_headers(); self.wfile.write(b)
+
+    def redirect(self, to, cookie=None):
+        h = {"Location": to}
+        if cookie is not None: h["Set-Cookie"] = cookie
+        self.send(303, "", headers=h)
+
+    def cookie(self, val, days=SESSION_DAYS):
+        return (f"ifa_s={val}; Path=/; HttpOnly; SameSite=Strict; Max-Age={days * 86400}" + ("; Secure" if COOKIE_SECURE else ""))
+
+    def user(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == "ifa_s":
+                u = read_session(v)
+                if u:
+                    con = db(); r = con.execute("SELECT role FROM users WHERE username=?", (u,)).fetchone(); con.close()
+                    if r: return u, r["role"]
+        if OPEN_ACCESS:
+            return "open access", "admin"
+        return None, None
+
+    def form(self):
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 100_000: return {}
+        return {k: v[0] for k, v in urllib.parse.parse_qs(self.rfile.read(n).decode()).items()}
+
+    def same_origin(self):
+        o = self.headers.get("Origin")
+        return o is None or o in (f"https://{HOST}", f"http://{self.headers.get('Host')}")
+
+    def do_GET(self):
+        url = urllib.parse.urlparse(self.path); q = dict(urllib.parse.parse_qsl(url.query))
+        if url.path == "/static/style.css":
+            return self.send(200, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "style.css"), "rb").read(),
+                             "text/css; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
+        if url.path in ("/favicon.ico", "/favicon.svg"):
+            return self.send(200, FAVICON, "image/svg+xml", {"Cache-Control": "public, max-age=86400"})
+        if url.path == "/robots.txt":
+            return self.send(200, "User-agent: *\nDisallow: /\n", "text/plain")
+        if url.path == "/login":
+            return self.redirect("/") if OPEN_ACCESS else self.send(200, login_page())
+        if url.path == "/logout":
+            return self.redirect("/login", self.cookie("", 0))
+        if url.path == "/setup":
+            con = db(); r = con.execute("SELECT * FROM invites WHERE token_hash=? AND expires_at>?",
+                                        (hashlib.sha256(q.get("t", "").encode()).hexdigest(), now_iso())).fetchone(); con.close()
+            return self.send(200, setup_page(q["t"], r["username"])) if r else self.send(400, page("Link expired", "<p>This link has expired or was already used. Ask for a new one.</p>"))
+        u, role = self.user()
+        if not u:
+            return self.redirect("/login")
+        if url.path == "/":
+            return self.send(200, misses_page(u, role, q.get("tab", "all"), q.get("cat", "all")))
+        if url.path == "/v1":
+            return self.send(200, v1_page(u, q.get("c", "all")[:12]))
+        if url.path == "/v1/report":
+            return self.send(200, v1_report(), "text/plain; charset=utf-8")
+        if url.path == "/checks":
+            return self.send(200, checks_page(u, q.get("p", "all"), q.get("r", "all"), q.get("q", "").strip()[:80]))
+        if url.path == "/coverage":
+            return self.send(200, coverage_page(u, role, q.get("tab", "all")))
+        self.send(404, page("Not found", "<p>Not found.</p>", u))
+
+    def do_POST(self):
+        path = self.path.split("?")[0].rstrip("/") or "/"
+        if path == "/api/scan/whatsapp":
+            if not hmac.compare_digest(self.headers.get("X-Api-Key", ""), WA_KEY):
+                return self.send(401, '{"error":"bad key"}', "application/json")
+            n = int(self.headers.get("Content-Length") or 0)
+            if n <= 0 or n > MAX_BODY:
+                return self.send(413, '{"error":"size"}', "application/json")
+            return self.send(200, json.dumps(take_whatsapp(self.rfile.read(n))), "application/json")
+        if not self.same_origin():
+            return self.send(403, "Bad origin", "text/plain")
+        f = self.form()
+        if path == "/login":
+            con = db(); r = con.execute("SELECT pw_hash FROM users WHERE username=?", (f.get("u", "").strip().lower(),)).fetchone()
+            ok = bool(r and check_pw(f.get("p", ""), r["pw_hash"]))
+            con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (f.get("u", "")[:40], "login", "ok" if ok else "failed"))
+            con.commit(); con.close()
+            if not ok:
+                time.sleep(1); return self.send(401, login_page("Wrong user name or password."))
+            return self.redirect("/", self.cookie(make_session(f["u"].strip().lower())))
+        if path == "/setup":
+            th = hashlib.sha256(f.get("t", "").encode()).hexdigest()
+            con = db(); r = con.execute("SELECT * FROM invites WHERE token_hash=? AND expires_at>?", (th, now_iso())).fetchone()
+            if not r:
+                con.close(); return self.send(400, page("Link expired", "<p>This link has expired or was already used.</p>"))
+            if len(f.get("p", "")) < 10 or f.get("p") != f.get("p2"):
+                con.close(); return self.send(400, setup_page(f.get("t", ""), r["username"], "Passwords must match and be 10 or more characters."))
+            con.execute("INSERT INTO users(username,pw_hash,role) VALUES(?,?,?) ON CONFLICT(username) DO UPDATE SET pw_hash=excluded.pw_hash, role=excluded.role",
+                        (r["username"], hash_pw(f["p"]), r["role"]))
+            con.execute("DELETE FROM invites WHERE token_hash=?", (th,))
+            con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (r["username"], "password set", ""))
+            con.commit(); con.close()
+            return self.redirect("/", self.cookie(make_session(r["username"])))
+        u, role = self.user()
+        if not u:
+            return self.redirect("/login")
+        if path == "/place_cat" and role == "admin":
+            p, k, cat, proj = f.get("platform"), f.get("key"), f.get("category"), (f.get("project") or "").strip()[:80]
+            if cat in categorize.CATEGORIES:
+                con = db()
+                con.execute("UPDATE places SET category=?, project=?, cat_by='admin', cat_reason='set by admin' WHERE platform=? AND key=?", (cat, proj, p, k))
+                con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "category", f"{p} {k} -> {cat} / {proj}"))
+                con.commit(); con.close()
+            return self.redirect("/coverage?tab=" + urllib.parse.quote(f.get("tab", "all")))
+        if path == "/place" and role == "admin":
+            p, k, kind = f.get("platform"), f.get("key"), f.get("kind") or None
+            if p in coverage.KINDS and (kind is None or kind in dict(coverage.KINDS[p])):
+                con = db()
+                con.execute("UPDATE places SET kind=? WHERE platform=? AND key=?", (kind, p, k))
+                con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "place type", f"{p} {k} -> {kind}"))
+                con.commit(); con.close()
+            return self.redirect("/coverage?tab=" + urllib.parse.quote(f.get("tab", "all")))
+        if path == "/v1/settings" and role == "admin":
+            import v1
+            con = db()
+            for k in v1.SETTINGS:
+                if k in f:
+                    val = (f.get(k) or "").strip()[:40]
+                    if k.endswith(("_hours", "_days")) and not re.fullmatch(r"\d+(\.\d+)?", val): continue
+                    if k == "switch_on" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", val): continue
+                    con.execute("UPDATE v1_settings SET v=? WHERE k=?", (val, k))
+            con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "v1 settings", json.dumps({k: f.get(k) for k in v1.SETTINGS})[:400]))
+            con.commit(); con.close()
+            return self.redirect("/v1?c=settings")
+        self.send(403, page("Not allowed", "<p>Not allowed.</p>", u))
+
+    def log_message(self, *a):
+        pass
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", int(os.environ.get("COLLECTOR_PORT", "8099"))), H).serve_forever()
