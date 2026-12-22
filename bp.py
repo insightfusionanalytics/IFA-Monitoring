@@ -134,9 +134,13 @@ def run(con, c, M, out, counted, names):
             later = [x for x in msgs[i + 1:] if is_team(x[1], names, x[3], x[4]) and (x[0] - m[0]).total_seconds() <= 48 * 3600]
             if any(MEETING_LINK.search(x[2] or "") for x in later): continue
             if any(MEETING_LINK.search(x[2] or "") for x in msgs[i + 1:]): continue     # booked, just late: not a miss now
+            c.plog(plat, key, name, BP + 34, {"title": "Meeting asked for, no link in 2 days", "detail": f"asked {fmt(m[0])} IST"}, "")
             add(34, plat, name, (key, iso(m[0])), "Meeting asked for, no link sent in 2 days", f"{m[1] or 'Client'} asked on {fmt(m[0])} IST",
                 owner=c.owner_of(name, key), since=iso(m[0] + timedelta(hours=48)), evidence=m[2])
             break
+    flagged34 = {o["place"] for o in out if o["check_no"] == BP + 34}
+    for plat, key, name, msgs in chats:
+        if name not in flagged34: c.plog(plat, key, name, BP + 34, None, "No meeting request left without a link")
     counted[BP + 34] = (len(chats), f"{len(chats)} client chats read for meeting requests")
     # 371: team member silent all working day (Mon to Fri), no leave notice
     watch = [w.strip() for w in (S.get("team_watch") or "").split(",") if w.strip()]

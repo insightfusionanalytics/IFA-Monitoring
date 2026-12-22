@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS v1_categories (platform TEXT, key TEXT, name TEXT, ca
 CREATE TABLE IF NOT EXISTS v1_ai_items (id TEXT PRIMARY KEY, check_no INTEGER, type TEXT, platform TEXT, chat_key TEXT, chat TEXT, client TEXT,
   quote TEXT, quote_time TEXT, due TEXT, card TEXT, role TEXT, first_seen TEXT, closed_at TEXT, close_reason TEXT);
 CREATE TABLE IF NOT EXISTS v1_ai_log (at TEXT, mode TEXT, calls INTEGER, tokens_in INTEGER, tokens_out INTEGER, chats INTEGER, items INTEGER, dropped INTEGER);
+CREATE TABLE IF NOT EXISTS v1_place_log (platform TEXT, key TEXT, place TEXT, check_no INTEGER, result TEXT, detail TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS v1_checked (check_no INTEGER PRIMARY KEY, checked INTEGER, note TEXT, at TEXT);
 CREATE TABLE IF NOT EXISTS team (name TEXT PRIMARY KEY, added_by TEXT, added_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS runs (source TEXT PRIMARY KEY, at TEXT, ok INTEGER, detail TEXT);
@@ -65,7 +66,7 @@ MIGRATIONS = {
     "wa_messages": {"chat_id": "TEXT", "author": "TEXT", "from_me": "INTEGER", "mtype": "TEXT", "quoted_id": "TEXT"},
     "td_items": {"labels": "TEXT", "description": "TEXT", "deadline": "TEXT"},
     "v1_misses": {"kind": "TEXT", "dup_of": "TEXT"},
-    "places": {"category": "TEXT", "project": "TEXT", "cat_reason": "TEXT", "cat_by": "TEXT"},
+    "places": {"category": "TEXT", "project": "TEXT", "cat_reason": "TEXT", "cat_by": "TEXT", "label": "TEXT", "suggest": "TEXT", "suggest_why": "TEXT"},
 }
 
 def db():

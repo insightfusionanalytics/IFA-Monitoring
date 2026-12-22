@@ -131,9 +131,61 @@ def run(con=None):
     clients = build_clients(con)
     n = 0
     for r in con.execute("SELECT platform, key, name, info, COALESCE(kind, auto_kind), cat_by FROM places").fetchall():
-        if r[5] == "admin": continue
+        if r[5] in ("admin", "list"): continue
         cat, proj, why = categorize(r[0], r[2], json.loads(r[3] or "{}"), r[4], clients, team)
         con.execute("UPDATE places SET category=?, project=?, cat_reason=?, cat_by='auto' WHERE platform=? AND key=?", (cat, proj, why, r[0], r[1]))
         n += 1
+    n += apply_list_and_suggest(con)
     if own: con.commit(); con.close()
+    return n
+
+LIST_CATS = {"Project checks": ("Project Management", "Active client"), "Sales checks": ("Sales", "Lead"),
+             "Follow up only (CRM card)": ("Project Management", "Inactive client")}
+
+def apply_list_and_suggest(con):
+    """Anmol's confirmed client list wins over the guess (cat_by='list'); admin decisions are never touched.
+    Every chat still unsorted gets a suggestion the admin can accept with one click, and waits on the Categories page."""
+    try:
+        scope = json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8")).get("client_chats", [])
+    except (OSError, ValueError):
+        scope = []
+    norm = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
+    digits = lambda s: re.sub(r"\D", "", s or "")
+    places = con.execute("SELECT key, name, cat_by FROM places WHERE platform='whatsapp'").fetchall()
+    by = {}
+    for k, n, cb in places:
+        by.setdefault(norm(n), (k, cb))
+        if len(digits(n)) >= 8: by.setdefault("tel" + digits(n)[-10:], (k, cb))
+    n = 0
+    for name, typ, chk in scope:
+        hit = by.get(norm(name)) or (by.get("tel" + digits(name)[-10:]) if len(digits(name)) >= 8 else None)
+        if not hit or hit[1] == "admin" or chk not in LIST_CATS: continue
+        cat, label = LIST_CATS[chk]
+        con.execute("UPDATE places SET category=?, label=?, cat_reason=?, cat_by='list' WHERE platform='whatsapp' AND key=?",
+                    (cat, label, f"Anmol's client list: {chk}", hit[0])); n += 1
+    # suggestions: who writes in the one to one chat, and which groups that person writes in
+    groups = {}
+    for key, cat, name in con.execute("SELECT key, category, name FROM places WHERE platform='whatsapp' AND key LIKE '%@g.us' AND category NOT IN ('Unsorted')"):
+        for (a,) in con.execute("SELECT DISTINCT lower(author) FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 AND author IS NOT NULL", (key,)):
+            groups.setdefault(a, []).append((cat, name))
+    for key, name, info in con.execute("SELECT key, name, info FROM places WHERE platform IN ('whatsapp','telegram') AND category='Unsorted' "
+                                       "AND COALESCE(cat_by,'auto')!='admin'").fetchall():
+        authors = [a for (a,) in con.execute("SELECT DISTINCT lower(author) FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 AND author IS NOT NULL", (key,))]
+        seen = [g for a in authors for g in groups.get(a, [])]
+        sug, why = None, None
+        if seen:
+            from collections import Counter
+            cat, cnt = Counter(g[0] for g in seen).most_common(1)[0]
+            sug, why = cat, f"writes in {', '.join(sorted({g[1] for g in seen if g[0] == cat})[:2])}"
+        elif re.search(r"applicant|intern|hiring|resume|cv\b", name or "", re.I):
+            sug, why = "Hiring", "name looks like hiring"
+        else:
+            text = " ".join((r[0] or "") for r in con.execute("SELECT text FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 ORDER BY time DESC LIMIT 15", (key,)))
+            if re.search(r"\b(intern(ship)?|resume|cv|role|roles|job|vacanc|apply|applied|applicant|trial (project|task)|stipend|interview|fresher|hiring|position)\b", text, re.I):
+                sug, why = "Hiring", "their messages ask about a role, trial or internship"
+            elif not text.strip():
+                sug, why = "Rest", "no messages from them since 1 Dec and not on the client list"
+            elif re.search(r"\b(backtest|strategy|indicator|quote|price|budget|algo|trading bot|pine ?script|mt[45]|ninjatrader|project for|need (a|an) (developer|bot))\b", text, re.I):
+                sug, why = "Sales", "their messages ask for trading or development work"
+        con.execute("UPDATE places SET suggest=?, suggest_why=? WHERE platform IN ('whatsapp','telegram') AND key=?", (sug, why, key))
     return n

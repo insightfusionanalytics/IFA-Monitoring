@@ -295,6 +295,17 @@ def person_extra(con, c, key, msgs):
         out += wa_msgs(con, g)
     return out
 
+PLOG = []   # every check made on every chat, with its result: the group page shows them all
+
+def plog(plat, key, place, no, miss, ok_detail):
+    PLOG.append((plat, str(key), place, no, "not done" if miss else "ok", (miss["title"] + ". " + miss["detail"]) if miss else ok_detail))
+
+def chat_state(msgs, names):
+    team = [m for m in msgs if is_team(m[1], names, m[3], m[4])]
+    them = [m for m in msgs if not is_team(m[1], names, m[3], m[4])]
+    f = lambda m: f"{m[1] or '?'} {m[0].astimezone(IST).strftime('%d %b %H:%M')}"
+    return (f"last from client: {f(them[-1]) if them else 'none since 1 Dec'}; last from us: {f(team[-1]) if team else 'none since 1 Dec'}")
+
 def chat_checks(con, c, names, out, counted):
     tg = [(str(r[0]), r[1]) for r in con.execute("SELECT key, name FROM places WHERE platform='telegram' AND COALESCE(kind,auto_kind)='client'")]
     proj = [("whatsapp", k, n) for k, n in c.chats["Project checks"]] + [("telegram", k, n) for k, n in tg]
@@ -305,8 +316,13 @@ def chat_checks(con, c, names, out, counted):
         c.project_and_sales.append((plat, key, name, msgs))
         o = owner_of(c, name, key if plat == "whatsapp" else None)
         extra = person_extra(con, c, key, msgs) if plat == "whatsapp" and not key.endswith("@g.us") else None
-        for m in (reply_check(c, 10, plat, name, msgs, names, o, extra=extra), silent_check(con, c, plat, name, msgs, names, o, extra),
-                  holding_check(c, plat, name, msgs, names, o)):
+        r10, r11, r13 = (reply_check(c, 10, plat, name, msgs, names, o, extra=extra), silent_check(con, c, plat, name, msgs, names, o, extra),
+                         holding_check(c, plat, name, msgs, names, o))
+        st = chat_state(msgs, names)
+        plog(plat, key, name, 10, r10, f"Answered or not due yet: {st}")
+        plog(plat, key, name, 11, r11, f"We wrote within {c.S['silent_days']} days, or a dated card is on the board: {st}")
+        plog(plat, key, name, 13, r13, "No 'will check' left without a real answer")
+        for m in (r10, r11, r13):
             if m: out.append(m)
     sales = c.chats["Sales checks"] + [(k, n) for k, n in c.new_chats]
     new = {k for k, _ in c.new_chats}
@@ -316,6 +332,7 @@ def chat_checks(con, c, names, out, counted):
         m = reply_check(c, 5, "whatsapp", name, msgs, names, owner_of(c, name, key),
                         note=" (chat not sorted yet: sales rules apply)" if key in new else "",
                         extra=person_extra(con, c, key, msgs) if not key.endswith("@g.us") else None)
+        plog("whatsapp", key, name, 5, m, f"Answered or not due yet: {chat_state(msgs, names)}")
         if m: out.append(m)
     counted[10] = counted[11] = counted[13] = (len(proj), f"{len(proj)} project chats ({len(c.chats['Project checks'])} WhatsApp, {len(tg)} Telegram)")
     counted[5] = (len(sales), f"{len(c.chats['Sales checks'])} sales chats on the list + {len(c.new_chats)} unsorted chats with a message since 1 Dec")
@@ -361,7 +378,9 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
     new = {k for k, _ in c.new_chats}
     for key, name in sales:
         first = t(wa_first.get(key)) if wa_first.get(key) else None
-        if card_for(c, name, key) or (first and hrs(c.now, first) < lim): continue
+        cd = card_for(c, name, key)
+        if cd: plog("whatsapp", key, name, 4, None, f"CRM card: {cd['content']} ({cd['section']})")
+        if cd or (first and hrs(c.now, first) < lim): continue
         if key in new and key not in c.new_since_switch_on: continue      # an older unsorted chat gets the reply rule, not the new-lead rule
         out.append(M(4, "crm", name, (key,), "Lead not in the CRM", f"No card in CRM Workflow matches “{client_name(name)}”"
                      " (by name, or a “WhatsApp: <chat name>” line on a card)", cm, iso(first) if first else MONITOR_START + "T00:00:00Z",
@@ -408,7 +427,10 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
     n18 = 0
     for plat, key, name in proj:
         n18 += 1
-        if card_for(c, name, key if plat == "whatsapp" else None): continue
+        cd = card_for(c, name, key if plat == "whatsapp" else None)
+        plog(plat, key, name, 18, None if cd else {"title": "No card in the CRM", "detail": f"no CRM Workflow card matches {client_name(name)}"},
+             f"CRM card: {cd['content']} ({cd['section']})" if cd else "")
+        if cd: continue
         out.append(M(18, "crm", name, (key,), "Client chat has no card in the CRM", f"No card in CRM Workflow matches “{client_name(name)}”",
                      cm, MONITOR_START + "T00:00:00Z", crm_link, client=client_name(name)))
     n22 = 0
@@ -632,6 +654,7 @@ def cost_test(con, c, proj, sales):
 
 # ---------------------------------------------------------------- run
 def main():
+    PLOG.clear()
     con = db()
     try:
         S = settings(con); con.commit()
@@ -653,6 +676,7 @@ def main():
         c.hiring_chats = [(k, n, wa_msgs(con, k)) for k, n in con.execute(
             "SELECT key, name FROM places WHERE platform='whatsapp' AND category IN ('Hiring','Hackathon')").fetchall()]
         c.hiring_chats = [x for x in c.hiring_chats if x[2]]
+        c.plog = plog
         bp.run(con, c, M, out, counted, names)
         # group B: the AI checks (once a day; preview until switched on)
         def rows_for(client):
@@ -690,6 +714,8 @@ def main():
                         "dup_of=excluded.dup_of, last_seen=excluded.last_seen, closed_at=NULL", row)
         for (i,) in con.execute("SELECT id FROM v1_misses WHERE closed_at IS NULL").fetchall():
             if i not in ids: con.execute("UPDATE v1_misses SET closed_at=? WHERE id=?", (n, i))
+        con.execute("DELETE FROM v1_place_log")
+        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,at) VALUES(?,?,?,?,?,?,?)", [p + (n,) for p in PLOG])
         con.execute("DELETE FROM v1_checked")
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))

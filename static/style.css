@@ -480,3 +480,7 @@ a.nl:hover { background: #fafbfc; text-decoration: none; }
 }
 
 .crumb { display: flex; width: max-content; }
+form.inl { display: inline-flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+form.inl select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; font: inherit; font-size: 12.5px; background: #fff; }
+.chip.ok { background: #dcfce7; color: #166534; } .chip.warn { background: #fef3c7; color: #92400e; }
+a.plink { color: inherit; text-decoration: underline; text-decoration-color: #d1d5db; text-underline-offset: 2px; }

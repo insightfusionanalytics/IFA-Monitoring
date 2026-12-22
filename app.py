@@ -130,6 +130,12 @@ def _page(title, body, user=None, active="", counts=None):
                 f'<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
                 f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v=9"></head><body>{body}</body></html>')
     counts = counts or {}
+    if "to_sort" not in counts:
+        try:
+            _c = db(); counts["to_sort"] = _c.execute("SELECT count(*) FROM places WHERE platform IN ('whatsapp','telegram') AND "
+                                                      "COALESCE(category,'Unsorted')='Unsorted' AND COALESCE(cat_by,'auto')!='admin'").fetchone()[0]; _c.close()
+        except Exception:
+            pass
     try:
         h = coverage.health(db(), datetime.now(timezone.utc))
     except Exception:
@@ -142,6 +148,7 @@ def _page(title, body, user=None, active="", counts=None):
         '<div class="brand"><span class="wordmark">IFA</span><span class="app">Monitoring</span></div><nav class="nav">'
         + nav("/", "notdone", "alert", "Not done", f'<span class="count">{nd}</span>' if nd else "")
         + nav("/v1", "v1", "card", "V1 checks")
+        + nav("/sort", "sort", "tag", "Categories", f'<span class="count">{counts.get("to_sort")}</span>' if counts.get("to_sort") else "")
         + nav("/coverage", "coverage", "eye", "What we read")
         + '<div class="nav-label">Development</div>'
         + nav("/checks", "checks", "list", "Checks", '<span class="devtag">DEV</span>')
@@ -225,7 +232,7 @@ def v1_item(m, show_open=True):
     import v1
     return (f'<div class="row"><div class="av pl">{ICON[PICON.get(m["platform"], "file")]}</div>'
             f'<div><div class="who"><span>{E(m["title"])}</span>{dup}</div>'
-            f'<div class="line2">{E(m["place"])} · whose miss: <b>{E(m["owner"] or "")}</b></div>'
+            f'<div class="line2"><a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a> · whose miss: <b>{E(m["owner"] or "")}</b></div>'
             f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
             f'<div class="side-r"><span class="chip cno">{E(("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"]))}</span>'
             f'<span class="chip grey">{E(age_text(since))}</span>{lnk}</div></div>')
@@ -443,6 +450,88 @@ def v1_page(user, c):
     head = (f'<div class="head"><div><h1>V1 checks</h1><p class="ref">{ICON["refresh"]}Updated {E(when)}. Refreshes every 30 min. Read only.</p></div>'
             f'<div class="tools"><a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>')
     return page("V1 checks", head + faults + nav + body, user, "v1")
+
+
+LABELS = ["", "Active client", "Inactive client", "Lead", "Team", "Vendor", "Ignore"]
+
+def sort_page(user, role, tab):
+    con = db()
+    rows = [dict(r) for r in con.execute("SELECT platform, key, name, category, label, cat_by, cat_reason, suggest, suggest_why, last_activity, project "
+                                         "FROM places ORDER BY last_activity DESC")]
+    last = {}
+    for r in con.execute("SELECT chat_id, text FROM wa_messages w WHERE time=(SELECT max(time) FROM wa_messages x WHERE x.chat_id=w.chat_id)"):
+        last[r[0]] = r[1]
+    con.close()
+    todo = [r for r in rows if (r["category"] or "Unsorted") == "Unsorted" and r["cat_by"] != "admin" and r["platform"] in ("whatsapp", "telegram")]
+    by_p = {}
+    for r in rows: by_p.setdefault(r["platform"], []).append(r)
+    tabs = [("todo", f"To decide ({len(todo)})")] + [(p, f"{PLAT.get(p, p)} ({len(v)})") for p, v in by_p.items()]
+    show = todo if tab == "todo" else by_p.get(tab, [])
+    opts = lambda cur: "".join(f'<option{" selected" if c == cur else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
+    lopts = lambda cur: "".join(f'<option value="{E(l)}"{" selected" if l == (cur or "") else ""}>{E(l or "No label")}</option>' for l in LABELS)
+    trs = []
+    for r in show[:700]:
+        sug = (f'<form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}"><input type="hidden" name="key" value="{E(r["key"])}">'
+               f'<input type="hidden" name="category" value="{E(r["suggest"])}"><input type="hidden" name="tab" value="{E(tab)}"><button class="btn sm ghost">Accept: {E(r["suggest"])}</button></form>'
+               f'<div class="mut small">{E(r["suggest_why"] or "")}</div>') if r.get("suggest") and r in todo else ""
+        who = {"admin": "set by admin", "list": "Anmol's client list", "auto": "automatic"}.get(r["cat_by"] or "auto", r["cat_by"])
+        trs.append(f'<tr><td><span class="pcell">{ICON[PICON.get(r["platform"], "file")]}{E(PLAT.get(r["platform"], r["platform"]))}</span></td>'
+                   f'<td><a href="/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}">{E(r["name"])}</a>'
+                   f'<div class="mut small">{E((last.get(r["key"]) or "")[:90])}</div></td>'
+                   f'<td class="mut small">{E((r["last_activity"] or "")[:10])}</td><td>{sug}</td>'
+                   f'<td><form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}">'
+                   f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
+                   f'<select name="category">{opts(r["category"] or "Unsorted")}</select><select name="label">{lopts(r["label"])}</select>'
+                   f'<button class="btn sm">Save</button></form><div class="mut small">{E(who)}</div></td></tr>')
+    bulk = (f'<form method="post" action="/sort_accept" style="display:inline"><button class="btn sm ghost">Accept all {sum(1 for r in todo if r.get("suggest"))} suggestions</button></form>'
+            if tab == "todo" and any(r.get("suggest") for r in todo) else "")
+    body = (f'<div class="head"><div><h1>Categories</h1><p>Every chat, room and Todoist board gets a category first; only then are tasks checked. '
+            f'When the system is not sure, it asks here. Your decision is saved and never asked again.</p></div><div class="tools">{bulk}</div></div>'
+            '<div class="tabs" style="margin-bottom:14px">' + "".join(f'<a class="{"on" if k == tab else ""}" href="/sort?tab={k}">{E(v)}</a>' for k, v in tabs) + '</div>'
+            f'<div class="card"><div class="tblwrap"><table class="dt"><thead><tr><th>Platform</th><th>Name and last message</th><th>Last active</th>'
+            f'<th>Suggestion</th><th>Category and label</th></tr></thead><tbody>{"".join(trs) or "<tr><td colspan=5 class=mut>Nothing to decide.</td></tr>"}</tbody></table></div>'
+            + (f'<p class="mut small pad">Showing 700 of {len(show)}.</p>' if len(show) > 700 else "") + '</div>')
+    return page("Categories", body, user, "sort", {"to_sort": len(todo)})
+
+def group_page(user, p, k, name):
+    import v1
+    con = db()
+    pl = (con.execute("SELECT * FROM places WHERE platform=? AND key=?", (p, k)).fetchone() if k else
+          con.execute("SELECT * FROM places WHERE name=? ORDER BY last_activity DESC", (name,)).fetchone())
+    if not pl:
+        con.close(); return page("Not found", "<p>Not found.</p>", user)
+    pl = dict(pl)
+    logs = con.execute("SELECT check_no, result, detail FROM v1_place_log WHERE platform=? AND key=? ORDER BY check_no", (pl["platform"], pl["key"])).fetchall()
+    misses = [dict(r) for r in con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL AND place=? AND COALESCE(kind,'miss') IN ('miss','ai_preview')",
+                                           (pl["name"],))]
+    ai = con.execute("SELECT type, quote, quote_time, closed_at, close_reason FROM v1_ai_items WHERE chat_key=? ORDER BY quote_time DESC", (pl["key"],)).fetchall()
+    board = v1.CLIENT_BOARDS.get(v1.client_name(pl["name"]))
+    bmiss = [dict(r) for r in con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL AND place=? AND COALESCE(kind,'miss')='miss' AND check_no!=23", (board,))] if board else []
+    nmsg = con.execute("SELECT count(*), max(time) FROM wa_messages WHERE chat_id=?", (pl["key"],)).fetchone()
+    con.close()
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    rows = "".join(f'<tr><td><span class="chip cno">{E(v1.LABEL(n))}</span></td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
+                   f'<td><span class="chip {"ok" if res == "ok" else "late"}">{"Done" if res == "ok" else "Not done"}</span></td><td class="mut small">{E(det or "")}</td></tr>'
+                   for n, res, det in logs)
+    airows = "".join(f'<tr><td>{E(t_)}</td><td>{E(q)}</td><td class="mut small">{E((qt or "")[:16].replace("T", " "))}</td>'
+                     f'<td><span class="chip {"ok" if cl else "warn"}">{"Has a card" if cl else "No card yet"}</span> <span class="mut small">{E(cr or "")}</span></td></tr>'
+                     for t_, q, qt, cl, cr in ai)
+    body = (f'<a class="crumb" href="/sort">← Categories</a><div class="head"><div><h1>{E(pl["name"])}</h1>'
+            f'<p>{E(PLAT.get(pl["platform"], pl["platform"]))} · {E(pl["category"] or "Unsorted")}{(" · " + E(pl["label"])) if pl.get("label") else ""} · '
+            f'{E(pl.get("cat_reason") or "")} · {nmsg[0] or 0} messages since 1 Dec</p></div></div>'
+            + '<div class="grid g3">' + stat(sum(1 for x in logs if x[1] == "ok"), "Checks done", "passed on the last run", "ok")
+            + stat(sum(1 for x in logs if x[1] != "ok"), "Checks not done", "open misses for this chat", "late" if any(x[1] != "ok" for x in logs) else "")
+            + stat(len(bmiss), "Todoist misses", f"on the board {board}" if board else "no Todoist board linked") + '</div>'
+            f'<div class="card"><div class="sec-head">{ICON["list"]}<h2>Every check on this chat</h2><span class="pill">{len(logs)}</span></div>'
+            + (f'<div class="tblwrap"><table class="dt"><thead><tr><th>Check</th><th>What</th><th>Result</th><th>Why</th></tr></thead><tbody>{rows}</tbody></table></div>'
+               if rows else '<p class="pad mut">This chat is not checked: it is not a client or lead chat (see its category).</p>') + '</div>'
+            + (f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Open misses</h2><span class="pill">{len(misses)}</span></div><div class="rows">'
+               + "".join(v1_item(m) for m in misses) + '</div></div>' if misses else "")
+            + (f'<div class="card"><div class="sec-head">{ICON["coin"]}<h2>AI: things that must be in Todoist</h2><span class="pill">{len(ai)}</span></div>'
+               f'<div class="tblwrap"><table class="dt"><thead><tr><th>Type</th><th>Message</th><th>When</th><th>Todoist</th></tr></thead><tbody>{airows}</tbody></table></div></div>' if ai else "")
+            + (f'<div class="card"><div class="sec-head">{ICON["check"]}<h2>Todoist board: {E(board)}</h2><span class="pill">{len(bmiss)}</span></div><div class="rows">'
+               + ("".join(v1_item(m) for m in bmiss) or '<div class="empty">Nothing open on the board.</div>') + '</div></div>' if board else ""))
+    return page(pl["name"], body, user, "sort")
 
 def v1_report():
     d = v1_data(); v1 = d.v1
@@ -683,6 +772,10 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, misses_page(u, role, q.get("tab", "all"), q.get("cat", "all")))
         if url.path == "/v1":
             return self.send(200, v1_page(u, q.get("c", "all")[:12]))
+        if url.path == "/sort":
+            return self.send(200, sort_page(u, role, q.get("tab", "todo")[:20]))
+        if url.path == "/group":
+            return self.send(200, group_page(u, q.get("p", ""), q.get("k", ""), q.get("name", "")))
         if url.path == "/v1/report":
             return self.send(200, v1_report(), "text/plain; charset=utf-8")
         if url.path == "/checks":
@@ -743,6 +836,22 @@ class H(BaseHTTPRequestHandler):
                 con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "place type", f"{p} {k} -> {kind}"))
                 con.commit(); con.close()
             return self.redirect("/coverage?tab=" + urllib.parse.quote(f.get("tab", "all")))
+        if path == "/sort" and role == "admin":
+            cat, lab = f.get("category"), f.get("label")
+            if cat in categorize.CATEGORIES:
+                con = db()
+                con.execute("UPDATE places SET category=?, label=COALESCE(?, label), cat_by='admin', cat_reason=?, suggest=NULL WHERE platform=? AND key=?",
+                            (cat, lab if lab is not None else None, f"set by {u}", f.get("platform"), f.get("key")))
+                con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "category", f"{f.get('platform')} {f.get('key')} -> {cat} / {lab}"))
+                con.commit(); con.close()
+            return self.redirect("/sort?tab=" + urllib.parse.quote(f.get("tab", "todo")))
+        if path == "/sort_accept" and role == "admin":
+            con = db()
+            n = con.execute("UPDATE places SET category=suggest, cat_by='admin', cat_reason='suggestion accepted by ' || ?, suggest=NULL "
+                            "WHERE category='Unsorted' AND suggest IS NOT NULL AND COALESCE(cat_by,'auto')!='admin'", (u,)).rowcount
+            con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (u, "category", f"accepted {n} suggestions"))
+            con.commit(); con.close()
+            return self.redirect("/sort")
         if path == "/v1/settings" and role == "admin":
             import v1
             con = db()
