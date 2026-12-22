@@ -274,7 +274,6 @@ def card_key(m):
 def items_html(ms, dupcards=None):
     """Rule from 22 Dec: one task caught by several checks is shown once, with every check as a coloured flag. Counts stay per check."""
     import v1
-    return "".join(v1_item(m) for m in ms)          # 22 Dec: back to one row per miss, as before (grouped view removed on request)
     groups, order = {}, []
     for m in ms:
         k = card_key(m) or ("one", m["id"])
@@ -378,6 +377,7 @@ def misses_page(user, role, tab, catf="all"):
                    if pr and role == "admin" and (cat is None) else "")
             return (f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(place)}</span>{lab}'
                     f'<span class="mini" title="{len(ms)} misses counted">{len(ms)}</span>'
+                    + (f'<span class="mini">{tasks} tasks</span>' if tasks != len(ms) else "")
                     + (f'<span class="mini cat">{E(cat)}</span>' if cat else "")
                     + f'<span class="muted-r">checks {E(", ".join(checks[:6]))}</span><span class="caret"></span></summary>'
                     + frm + '<div class="rows">' + items_html(ms, dupcards) + '</div></details>')
