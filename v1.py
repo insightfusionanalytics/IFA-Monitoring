@@ -185,7 +185,8 @@ def load(con, S):
         for (a,) in con.execute("SELECT DISTINCT author FROM wa_messages WHERE chat_id=? AND author IS NOT NULL AND COALESCE(from_me,0)=0", (g,)):
             c.person_groups.setdefault(a.strip().lower(), set()).add(g)
     c.boards = dict(con.execute("SELECT name, id FROM td_projects WHERE is_deleted=0 AND name IN (%s)" % ",".join("?" * len(BOARDS)), BOARDS).fetchall())
-    c.users = dict(con.execute("SELECT id, name FROM td_users").fetchall())
+    TIDY = {"chiragp": "Chirag Pandya", "oresanyatemi": "Temi Oresanya"}
+    c.users = {k: TIDY.get((v or "").strip().lower(), v) for k, v in con.execute("SELECT id, name FROM td_users").fetchall()}
     # the CRM: CRM Workflow cards, without the guide cards and the reference / recurring sections
     crm = c.boards.get("CRM Workflow")
     sec = dict(con.execute("SELECT id, name FROM td_sections WHERE project_id=?", (crm,)).fetchall())
@@ -226,6 +227,17 @@ def who(c, uid):
     return (c.users.get(str(uid)) or str(uid)) + (" (shared login)" if str(uid) == SHARED_UID else "")
 
 def link(i): return f"https://app.todoist.com/app/task/{i}"
+
+def card_owner(c, it):
+    """Whose card it is: 'Owner:' line in the description, an owner- label, then the assignee."""
+    desc = it.get("description") or ""
+    own = re.search(r"^\W*owner\W*:\s*([A-Za-z]+)", desc, re.I | re.M)
+    if own: return own.group(1).title()
+    try: labs = [l[6:] for l in json.loads(it.get("labels") or "[]") if l.lower().startswith("owner-")]
+    except Exception: labs = []
+    if labs: return labs[0].title()
+    r = it.get("responsible_uid")
+    return c.users.get(str(r)) if r and str(r) != SHARED_UID else None
 
 def wa_msgs(con, key):
     return [(t(r[0]), r[1], r[2], bool(r[3]), r[4] == "team" and not r[1]) for r in con.execute(
@@ -494,11 +506,11 @@ def todoist_checks(con, c, out, counted):
         it = items.get(e["item_id"], {})
         title = x.get("content") or it.get("content") or "?"
         out.append(M(23, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Date moved {od} → {nd}: {title}",
-                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", who(c, e["initiator"]), iso(when), link(e["item_id"]), kind="info"))
+                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", card_owner(c, it) or who(c, e["initiator"]), iso(when), link(e["item_id"]), kind="info"))
         if o.astimezone(IST).date() <= when.astimezone(IST).date() and it and not it.get("checked") and not it.get("is_deleted"):
             out.append(M(24, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Due {od}, not done, moved to {nd}: {title}",
                          f"Moved by {who(c, e['initiator'])} on {fmt(when)} IST; card still open. Flagged to Anmol.",
-                         who(c, e["initiator"]), iso(when), link(e["item_id"])))
+                         card_owner(c, it) or who(c, e["initiator"]), iso(when), link(e["item_id"])))
     counted[23] = counted[24] = (len(ev), f"{len(ev)} card updates read; {n23} were date changes")
     # 25: comments that ask something or tag someone
     clim = float(c.S["comment_hours"])
@@ -519,7 +531,9 @@ def todoist_checks(con, c, out, counted):
                 continue
             it = items.get(item_id, {})
             if it.get("checked") or it.get("is_deleted"): continue
-            owner = tags[0] if tags else (c.users.get(str(it.get("responsible_uid"))) or c.default_owner)
+            ment = re.findall(r"\]\(todoist-mention://(\d+)", body)
+            owner = (who(c, ment[0]) if ment and str(ment[0]) in c.users else tags[0] if tags
+                     else (card_owner(c, it) or c.default_owner))
             out.append(M(25, "todoist", pname.get(it.get("project_id"), ""), (n["id"],), f"Comment not answered: {it.get('content') or '?'}",
                          f"Comment by {who(c, n['posted_uid'])} on {fmt(t(n['posted_at']))} IST; no real answer since",
                          owner, n["posted_at"], link(item_id), re.sub(r"\(todoist-mention://[^)]*\)", "", body)))
