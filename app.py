@@ -685,8 +685,8 @@ def sort_page(user, role, tab):
             + stat(n_auto, "Sorted automatically", "from names and messages", "ok") + stat(n_list + n_admin, "Confirmed", f"{n_list} from Anmol's list, {n_admin} by an admin")
             + stat(len(todo), "Waiting for you", "not clear enough to sort", "late" if todo else "ok") + '</div>'
             + (labels_card(labels, {l: sum(1 for r in rows if r.get("label") == l) for l in labels}, f"/sort?tab={tab}") if role == "admin" else "")
-            + (f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2><span class="pill">{len(todo)}</span>'
-               f'<span class="hint">the system was not sure about these</span></div><div class="rows">{ask}</div></div>' if todo else
+            + (f'<details class="card catgrp"><summary class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2><span class="pill">{len(todo)}</span>'
+               f'<span class="hint">the system was not sure about these: click to open</span></summary><div class="rows">{ask}</div></details>' if todo else
                '<div class="card"><div class="empty">Nothing waiting: every place is sorted.</div></div>')
             + '<div class="tabs" style="margin:6px 0 14px">' + "".join(f'<a class="{"on" if p == tab else ""}" href="/sort?tab={p}">{E(PLAT.get(p, p))} '
                                                                        f'({len(by_p[p])})</a>' for p in plats) + '</div>' + groups)
