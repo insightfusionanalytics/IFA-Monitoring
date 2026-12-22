@@ -298,7 +298,7 @@ def person_extra(con, c, key, msgs):
 PLOG = []   # every check made on every chat, with its result: the group page shows them all
 
 def plog(plat, key, place, no, miss, ok_detail):
-    PLOG.append((plat, str(key), place, no, "not done" if miss else "ok", (miss["title"] + ". " + miss["detail"]) if miss else ok_detail))
+    PLOG.append((plat, str(key), place, no, "not done" if miss else "ok", (miss["title"] + ". " + miss["detail"]) if miss else ok_detail, None))
 
 def chat_state(msgs, names):
     team = [m for m in msgs if is_team(m[1], names, m[3], m[4])]
@@ -571,6 +571,30 @@ def todoist_checks(con, c, out, counted):
                          link(it["id"]), kind="cleanup" if old else "miss"))
     counted[107] = (n7, f"{n7} open cards with a due date on the 13 non-CRM boards, plus cards with only a Todoist deadline (repeating cards left out)")
     counted[119] = (sum(1 for i in items.values() if not i["checked"] and not i["is_deleted"]), f"{n19} open cards without an owner or a date")
+    # every check made on every card, with its result: the board page shows them card by card
+    done_ids = done_sections(con)
+    flagged = {}
+    for x in out:
+        m_ = re.search(r"/task/([A-Za-z0-9]+)", x.get("link") or "")
+        if m_ and x["check_no"] in (24, 25, 26, 107, 119) and x["kind"] in ("miss", "cleanup"):
+            flagged.setdefault((x["check_no"], m_.group(1)), x)
+    for it in items.values():
+        if it["is_deleted"] or it["project_id"] == crm or (it["content"] or "").startswith("*"): continue
+        if it["checked"] and it["section_id"] not in done_ids: continue          # ticked: nothing to check
+        board = pname.get(it["project_id"], ""); key = it["project_id"]; title = (it["content"] or "")[:120]
+        if it["section_id"] in done_ids:
+            PLOG.append(("todoist", key, board, 0, "done", f"{title}|In the Completed column: counted as done, no checks needed", it["id"])); continue
+        def lg(no, ok_text):
+            x = flagged.get((no, it["id"]))
+            PLOG.append(("todoist", key, board, no, "not done" if x and x["kind"] == "miss" else "old" if x else "ok",
+                         f"{title}|" + (x["title"] + ". " + x["detail"] if x else ok_text), it["id"]))
+        late_on = it["due_date"] or it.get("deadline")
+        lg(107, f"Not late (due {late_on[:10]})" if late_on else "No due date to be late against")
+        lg(119, "Has an owner and a date")
+        lg(24, "Date not moved after it was due")
+        if it["section_id"] in review: lg(26, f"In Review for less than {c.S['review_hours']} h")
+        if any(re.search(r"todoist-mention://", n_["content"] or "") for n_ in by_item.get(it["id"], [])):
+            lg(25, "Every tagged person answered")
 
 # ---------------------------------------------------------------- categories (Telegram and Upwork) and dedupe
 def categorise(con, c, up_rooms):
@@ -715,7 +739,7 @@ def main():
         for (i,) in con.execute("SELECT id FROM v1_misses WHERE closed_at IS NULL").fetchall():
             if i not in ids: con.execute("UPDATE v1_misses SET closed_at=? WHERE id=?", (n, i))
         con.execute("DELETE FROM v1_place_log")
-        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,at) VALUES(?,?,?,?,?,?,?)", [p + (n,) for p in PLOG])
+        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,at) VALUES(?,?,?,?,?,?,?,?)", [p + (n,) for p in PLOG])
         con.execute("DELETE FROM v1_checked")
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))

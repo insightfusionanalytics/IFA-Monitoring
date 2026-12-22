@@ -66,6 +66,7 @@ MIGRATIONS = {
     "wa_messages": {"chat_id": "TEXT", "author": "TEXT", "from_me": "INTEGER", "mtype": "TEXT", "quoted_id": "TEXT"},
     "td_items": {"labels": "TEXT", "description": "TEXT", "deadline": "TEXT"},
     "v1_misses": {"kind": "TEXT", "dup_of": "TEXT"},
+    "v1_place_log": {"item": "TEXT"},
     "places": {"category": "TEXT", "project": "TEXT", "cat_reason": "TEXT", "cat_by": "TEXT", "label": "TEXT", "suggest": "TEXT", "suggest_why": "TEXT"},
 }
 

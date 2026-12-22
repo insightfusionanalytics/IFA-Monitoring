@@ -535,6 +535,56 @@ def sort_page(user, role, tab):
                                                                        f'({len(by_p[p])})</a>' for p in plats) + '</div>' + groups)
     return page("Categories", body, user, "sort", {"to_sort": len(todo)})
 
+def board_page(user, pl):
+    """One Todoist project: every card and every check made on it, with the result."""
+    import v1
+    con = db()
+    logs = con.execute("SELECT item, check_no, result, detail FROM v1_place_log WHERE platform='todoist' AND key=? ORDER BY item, check_no",
+                       (pl["key"],)).fetchall()
+    when = (con.execute("SELECT at FROM runs WHERE source='v1'").fetchone() or [""])[0]
+    con.close()
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS, 0: ("Todoist", "Card moved to the Completed column", "")}
+    cards = {}
+    for item, no, res, det in logs:
+        title, _, why = (det or "").partition("|")
+        cards.setdefault(item, {"title": title, "checks": []})["checks"].append((no, res, why))
+    state = lambda cs: ("done" if any(n == 0 for n, _, _ in cs) else "late" if any(r == "not done" for _, r, _ in cs) else
+                        "old" if any(r == "old" for _, r, _ in cs) else "ok")
+    order = {"late": 0, "old": 1, "ok": 2, "done": 3}
+    lst = sorted(cards.items(), key=lambda kv: (order[state(kv[1]["checks"])], kv[1]["title"].lower()))
+    cnt = {s: sum(1 for _, cd in lst if state(cd["checks"]) == s) for s in order}
+    TAG = {"late": ("late", "Not done"), "old": ("warn", "Old backlog"), "ok": ("ok", "All checks passed"), "done": ("grey", "Completed")}
+    RES = {"ok": ("ok", "Done"), "not done": ("late", "Not done"), "old": ("warn", "Old backlog"), "done": ("grey", "Completed")}
+    rows = []
+    for item, cd in lst:
+        s = state(cd["checks"])
+        chips = "".join(f'<span class="chip {RES.get(r, ("grey", r))[0]}" title="{E(why)}">{E(v1.LABEL(n) if n else "Completed")}</span>' for n, r, why in cd["checks"])
+        det = "".join(f'<tr><td><span class="chip cno">{E(v1.LABEL(n) if n else "-")}</span></td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
+                      f'<td><span class="chip {RES.get(r, ("grey", r))[0]}">{E(RES.get(r, ("", r))[1])}</span></td><td class="mut small">{E(why)}</td></tr>'
+                      for n, r, why in cd["checks"])
+        rows.append(f'<details class="plc card-row" data-s="{s}"><summary class="plc-head"><span class="chip {TAG[s][0]}">{TAG[s][1]}</span>'
+                    f'<span class="plc-name">{E(cd["title"])}</span><span class="muted-r">{chips}</span>'
+                    f'<a class="iconlink" href="https://app.todoist.com/app/task/{E(item)}" target="_blank" rel="noopener" title="Open in Todoist">{ICON["ext"]}</a>'
+                    f'<span class="caret"></span></summary><div class="tblwrap"><table class="dt"><thead><tr><th>Check</th><th>What</th><th>Result</th><th>Why</th></tr></thead>'
+                    f'<tbody>{det}</tbody></table></div></details>')
+    filt = "".join(f'<a class="{"on" if k == "all" else ""}" href="#" onclick="bf(\'{k}\',this);return false">{E(l)} ({n})</a>'
+                   for k, l, n in [("all", "All cards", len(lst)), ("late", "Not done", cnt["late"]), ("old", "Old backlog", cnt["old"]),
+                                   ("ok", "All checks passed", cnt["ok"]), ("done", "Completed", cnt["done"])])
+    body = (f'<a class="crumb" href="/sort?tab=todoist">← Todoist projects</a><div class="head"><div><h1>{E(pl["name"])}</h1>'
+            f'<p>Todoist project · {E(pl["category"] or "Unsorted")} · every card and every check made on it. A card in the Completed column counts as done; '
+            f'comments do not decide anything, except that a person tagged with @ must answer within 24 h. Checked {E(when[:16].replace("T", " "))} UTC.</p></div>'
+            f'<div class="tools"><a class="btn ghost" href="https://app.todoist.com/app/project/{E(pl["key"])}" target="_blank" rel="noopener">{ICON["ext"]}Open in Todoist</a></div></div>'
+            + '<div class="grid g4">' + stat(len(lst), "Cards checked", "open cards and cards in Completed")
+            + stat(cnt["late"], "Not done", "at least one check failed", "late" if cnt["late"] else "ok")
+            + stat(cnt["ok"], "All checks passed", "on time, owner and date set", "ok") + stat(cnt["done"], "Completed", "in the Completed column") + '</div>'
+            f'<div class="tabs" style="margin-bottom:12px">{filt}</div>'
+            f'<div class="card">{"".join(rows) or "<div class=empty>No cards checked on this project.</div>"}</div>'
+            '<p class="mut small">Checks on each card: Rule 7 past its due date or deadline · Rule 19 owner and date · 24 date moved after it was due · '
+            '26 In Review over 24 h · 25 tagged person answered. Open a card to see why each check passed or failed.</p>'
+            '<script>function bf(s,a){document.querySelectorAll(".card-row").forEach(d=>d.style.display=(s=="all"||d.dataset.s==s)?"":"none");'
+            'a.parentNode.querySelectorAll("a").forEach(x=>x.classList.remove("on"));a.classList.add("on")}</script>')
+    return page(pl["name"], body, user, "sort")
+
 def group_page(user, p, k, name):
     import v1
     con = db()
@@ -543,6 +593,8 @@ def group_page(user, p, k, name):
     if not pl:
         con.close(); return page("Not found", "<p>Not found.</p>", user)
     pl = dict(pl)
+    if pl["platform"] == "todoist":
+        con.close(); return board_page(user, pl)
     logs = con.execute("SELECT check_no, result, detail FROM v1_place_log WHERE platform=? AND key=? ORDER BY check_no", (pl["platform"], pl["key"])).fetchall()
     misses = [dict(r) for r in con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL AND place=? AND COALESCE(kind,'miss') IN ('miss','ai_preview')",
                                            (pl["name"],))]

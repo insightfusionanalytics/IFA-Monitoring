@@ -517,3 +517,11 @@ details.plc .quote { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-or
 
 .mini.cat { background: #eef1fd; color: #2a41b8; }
 details.cat.unsorted > summary { background: #fffbeb; }
+
+details.card-row > summary.plc-head { padding: 11px 18px; gap: 10px; }
+details.card-row .plc-name { max-width: none; flex: 1; white-space: normal; font-weight: 500; }
+details.card-row .muted-r { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; margin-left: 0; }
+details.card-row .chip { font-size: 11px; padding: 1px 7px; }
+.iconlink { color: var(--mut); display: grid; place-items: center; }
+.iconlink svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.7; }
+details.card-row > .tblwrap { background: #fcfcfd; border-top: 1px solid var(--line); }
