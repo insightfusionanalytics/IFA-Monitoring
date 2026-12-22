@@ -163,6 +163,14 @@ def apply_list_and_suggest(con):
         cat, label = LIST_CATS[chk]
         con.execute("UPDATE places SET category=?, label=?, cat_reason=?, cat_by='list' WHERE platform='whatsapp' AND key=?",
                     (cat, label, f"Anmol's client list: {chk}", hit[0])); n += 1
+    # Todoist boards: the category Anmol gave each checked board (Todoist boards tab)
+    try:
+        bc = json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8")).get("board_categories", {})
+    except (OSError, ValueError):
+        bc = {}
+    for bname, cat in bc.items():
+        con.execute("UPDATE places SET category=?, cat_reason=?, cat_by='list' WHERE platform='todoist' AND name=? AND COALESCE(cat_by,'auto')!='admin'",
+                    (cat, "Anmol's Todoist boards list", bname))
     # suggestions: who writes in the one to one chat, and which groups that person writes in
     groups = {}
     for key, cat, name in con.execute("SELECT key, category, name FROM places WHERE platform='whatsapp' AND key LIKE '%@g.us' AND category NOT IN ('Unsorted')"):

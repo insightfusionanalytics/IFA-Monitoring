@@ -253,8 +253,9 @@ def misses_page(user, role, tab, catf="all"):
     when = "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
     out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
            f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>']
-    out += [f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}. '
-            f'The list may be incomplete. <a href="/coverage">What we read</a></div>' for h in d.health]
+    if d.health:
+        out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault, not a person\'s miss.</b> Silent feeds: '
+                   + ", ".join(f'{E(h["label"])} ({E(h["ago"])})' for h in d.health) + '. The list may be incomplete. <a href="/coverage">What we read</a></div></div>')
     out.append('<div class="grid g4">')
     out.append(stat(len(allmain), "Not done", "counted today, since 1 Dec", "late" if allmain else "ok"))
     out.append(stat(waiting, "Clients waiting", "chats and rooms with no real reply"))
@@ -270,27 +271,56 @@ def misses_page(user, role, tab, catf="all"):
                "".join(f'<a class="{"on" if k == tab else ""}" href="/?tab={k}{qc}">{E(v)}</a>' for k, v in ptabs) + '</div></div>')
     out.append('<div class="tabs wrap" style="margin-bottom:16px">' +
                "".join(f'<a class="{"on" if k == catf else ""}" href="/?tab={tab}&cat={urllib.parse.quote(k)}">{E(v)}</a>' for k, v in cats) + '</div>')
+    import v1 as _v1
+    out.append('<div class="toolbar"><input id="q" type="search" placeholder="Search: client, card, person or check" oninput="flt(this.value)">'
+               '<button class="btn sm ghost" type="button" onclick="tog(true)">Expand all</button>'
+               '<button class="btn sm ghost" type="button" onclick="tog(false)">Collapse all</button></div>')
+    single = tab != "all"
     for p, pname in PLAT.items():
         if tab not in ("all", p): continue
-        mine = sorted([m for m in main if m["platform"] == p], key=lambda m: (m["category"], m["check_no"], m["since"] or ""))
-        out.append(f'<div class="card"><div class="sec-head">{ICON[PICON.get(p, "file")]}<h2>{E(pname)}</h2>'
-                   f'<span class="pill">{len(mine)}</span><span class="hint">not done</span></div>')
+        mine = sorted([m for m in main if m["platform"] == p], key=lambda m: (m["category"], m["place"] or "", m["check_no"], m["since"] or ""))
+        cats = [(c, [m for m in mine if m["category"] == c]) for c in order]
+        cats = [(c, inc) for c, inc in cats if inc]
+        chips = "".join(f'<span class="mini">{E(c)} {len(inc)}</span>' for c, inc in cats)
+        out.append(f'<details class="card plat"{" open" if single and mine else ""}><summary class="sec-head">{ICON[PICON.get(p, "file")]}<h2>{E(pname)}</h2>'
+                   f'<span class="pill">{len(mine)}</span><span class="hint">not done</span><span class="chips-r">{chips}</span>'
+                   f'<span class="caret"></span></summary>')
         if not mine:
-            out.append('<div class="empty">Nothing missed here.</div></div>'); continue
-        for c in order:
-            inc = [m for m in mine if m["category"] == c]
-            if not inc: continue
-            out.append(f'<div class="cat-head">{E(c)} <span class="pill">{len(inc)}</span></div><div class="rows">'
-                       + "".join(v1_item(m) for m in inc) + '</div>')
-        out.append('</div>')
+            out.append('<div class="empty">Nothing missed here.</div></details>'); continue
+        def place_block(place, ms, cat=None):
+            checks = sorted({_v1.LABEL(m["check_no"]) for m in ms}, key=str)
+            return (f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(place)}</span>'
+                    f'<span class="mini">{len(ms)}</span>' + (f'<span class="mini cat">{E(cat)}</span>' if cat else "")
+                    + f'<span class="muted-r">checks {E(", ".join(checks[:6]))}</span><span class="caret"></span></summary>'
+                    '<div class="rows">' + "".join(v1_item(m) for m in ms) + '</div></details>')
+        sorted_, unsorted_ = {}, {}
+        for m in mine:
+            (unsorted_ if m["category"] == "Unsorted" else sorted_).setdefault(m["place"] or "Other", []).append(m)
+        unit = {"whatsapp": "groups and chats", "telegram": "groups", "todoist": "projects", "upwork": "rooms", "crm": "clients"}.get(p, "places")
+        if sorted_:
+            out.append(f'<div class="cat-head">{len(sorted_)} {unit} <span class="muted-r">open one to see its items</span></div>')
+            for place, ms in sorted(sorted_.items(), key=lambda x: -len(x[1])):
+                out.append(place_block(place, ms, ms[0]["category"]))
+        if unsorted_:
+            n_u = sum(len(v) for v in unsorted_.values())
+            out.append(f'<details class="cat unsorted"><summary class="cat-head">Unsorted <span class="pill">{n_u}</span>'
+                       f'<span class="muted-r">{len(unsorted_)} {unit} not sorted yet: <a href="/sort">sort them</a></span><span class="caret"></span></summary>'
+                       + "".join(place_block(pl_, ms) for pl_, ms in sorted(unsorted_.items(), key=lambda x: -len(x[1]))) + '</details>')
+        out.append('</details>')
     if tab == "all":
         lst = sorted(back if catf == "all" else [m for m in back if m["category"] == catf], key=lambda m: m["since"] or "")
         if lst:
-            out.append(f'<details class="more card"><summary><div class="sec-head">{ICON["broom"]}<h2>Old backlog</h2>'
-                       f'<span class="pill">{len(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="right small">Show</span></div></summary>'
-                       '<div class="rows">' + "".join(v1_item(m) for m in lst) + '</div></details>')
+            bp_ = {}
+            for m in lst: bp_.setdefault(m["place"] or "Other", []).append(m)
+            out.append(f'<details class="card plat"><summary class="sec-head">{ICON["broom"]}<h2>Old backlog</h2>'
+                       f'<span class="pill">{len(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="caret"></span></summary>'
+                       + "".join(f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(pl_)}</span><span class="mini">{len(ms)}</span>'
+                                 f'<span class="caret"></span></summary><div class="rows">' + "".join(v1_item(m) for m in ms) + '</div></details>'
+                                 for pl_, ms in sorted(bp_.items(), key=lambda x: -len(x[1])))
+                       + '</details>')
     out.append('<p class="mut small" style="margin-top:18px">Items close by themselves when the reply is sent, the card is done or moved. '
                'Plain rules only: the AI checks are off until approved.</p>')
+    out.append("<script>\nfunction tog(o){document.querySelectorAll('details.plat,details.cat,details.plc').forEach(d=>d.open=o)}\nfunction flt(q){q=q.trim().toLowerCase();\n document.querySelectorAll('.rows > .row').forEach(r=>{r.style.display=(!q||r.textContent.toLowerCase().includes(q))?'':'none'});\n document.querySelectorAll('details.plc,details.cat,details.plat').forEach(d=>{\n  const vis=[...d.querySelectorAll('.rows > .row')].some(r=>r.style.display!=='none');\n  if(q){d.style.display=vis?'':'none'; if(vis) d.open=true}else{d.style.display=''}});}\n</script>")
     return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)})
 
 RES = {"done": ("ok", "Done"), "ok": ("ok", "Fine"), "not_done": ("late", "Not done"), "review": ("warn", "Review"),
