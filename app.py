@@ -116,6 +116,8 @@ ICON = {
     "refresh": '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></svg>',
 }
 
+CSS_VER = hashlib.md5(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "style.css"), "rb").read()).hexdigest()[:10]
+
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#16162a"/>'
            '<path d="M9 21V11M14 21l4-10 4 10M15.5 17.5h5" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
 
@@ -128,7 +130,7 @@ def _page(title, body, user=None, active="", counts=None):
         return (f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
                 f'<meta name="robots" content="noindex"><title>{E(title)} · IFA Monitoring</title>'
                 f'<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
-                f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v=9"></head><body>{body}</body></html>')
+                f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}"></head><body>{body}</body></html>')
     counts = counts or {}
     if "to_sort" not in counts:
         try:
@@ -160,7 +162,7 @@ def _page(title, body, user=None, active="", counts=None):
             f'<meta name="robots" content="noindex"><meta name="theme-color" content="#ffffff"><title>{E(title)} · IFA Monitoring</title>'
             f'<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
             f'<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
-            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v=9"></head><body><div class="shell">{side}<main class="main">{body}</main></div></body></html>')
+            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}"></head><body><div class="shell">{side}<main class="main">{body}</main></div></body></html>')
 
 def login_page(err=""):
     e = f'<div class="alert">{E(err)}</div>' if err else ""

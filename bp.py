@@ -136,7 +136,7 @@ def run(con, c, M, out, counted, names):
             if any(MEETING_LINK.search(x[2] or "") for x in msgs[i + 1:]): continue     # booked, just late: not a miss now
             c.plog(plat, key, name, BP + 34, {"title": "Meeting asked for, no link in 2 days", "detail": f"asked {fmt(m[0])} IST"}, "")
             add(34, plat, name, (key, iso(m[0])), "Meeting asked for, no link sent in 2 days", f"{m[1] or 'Client'} asked on {fmt(m[0])} IST",
-                owner=c.owner_of(name, key), since=iso(m[0] + timedelta(hours=48)), evidence=m[2])
+                owner=c.owner_of(name, key), since=iso(m[0]), evidence=m[2])
             break
     flagged34 = {o["place"] for o in out if o["check_no"] == BP + 34}
     for plat, key, name, msgs in chats:
