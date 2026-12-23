@@ -188,35 +188,49 @@ def load(con, S):
     try: c.switch_on = datetime.strptime(S.get("switch_on") or "", "%Y-%m-%d").strftime("%Y-%m-%d")   # a bad value must not stop the run
     except ValueError: c.switch_on = c.today
     c.default_owner, c.crm_owner = S["default_owner"], S["crm_owner"]
-    scope = CFG.get("client_chats", [])               # [chat name, group or one to one, which checks]
+    # 23 Dec: Anmol's WhatsApp labels sheet is the client list (server config only). A row is
+    # [chat name, group or one to one, which checks, chat id, Todoist board to look in, time limit, special rule].
+    # Match on the chat id where the sheet has one, else on the exact chat name. Only the 19 Watched chats are read.
+    scope = CFG.get("client_chats", [])
     c.wa_names = dict(con.execute("SELECT key, name FROM places WHERE platform='whatsapp'").fetchall())
     wa = {}
     for key, name in c.wa_names.items():
         wa.setdefault(norm(name), key)
         if len(digits(name)) >= 8: wa.setdefault("tel" + digits(name)[-10:], key)
-    c.chats = {"Project checks": [], "Sales checks": [], "Follow up only (CRM card)": []}
+    c.chats = {"Project checks": [], "Sales checks": [], "Follow up only (CRM card)": [], "AI only (team chat)": []}
+    c.chat_board, c.chat_limit = {}, {}
     c.missing, listed = [], set()
-    for name, typ, chk in scope:
+    for row in scope:
+        name, typ, chk = row[:3]
+        cid = row[3] if len(row) > 3 else ""
         if norm(name) == "you": continue
-        key = wa.get(norm(name)) or (wa.get("tel" + digits(name)[-10:]) if len(digits(name)) >= 8 else None)
+        key = (cid if cid and cid in c.wa_names else None) or wa.get(norm(name)) or \
+              (wa.get("tel" + digits(name)[-10:]) if len(digits(name)) >= 8 else None)
         if key: listed.add(key)
+        if len(row) > 4 and row[4]: c.chat_board[name] = row[4]
+        if len(row) > 5 and row[5]:
+            m_ = re.match(r"(\d+)", str(row[5])); c.chat_limit[name] = float(m_.group(1)) if m_ else None
         if chk in c.chats:
             if key: c.chats[chk].append((key, name))
             elif chk != "Follow up only (CRM card)": c.missing.append(name)
-    c.old_clients = [n for n, typ, chk in scope if chk == "Follow up only (CRM card)"]
-    # 23 Dec audit (core-04, aicats-10): team and contractor chats (Team in Anmol's labels sheet, kept in the server config)
-    # are never judged as clients or leads, and the person in a team 1:1 counts as us in every chat.
+    c.old_clients = [r[0] for r in scope if r[2] == "Follow up only (CRM card)"]
+    # team and contractor chats (Team in the labels sheet) are never judged as clients or leads; the person in a team 1:1 counts as us
     tc = CFG.get("team_chats", [])                    # [chat name, chat id or ""]
     team_ids = {str(i) for _, i in tc if i}
     team_nm = {norm(n) for n, _ in tc}
     c.team_keys = {k for k, n in c.wa_names.items() if k in team_ids or norm(n) in team_nm}
     c.team_people = sorted({(n or "").lower() for k, n in c.wa_names.items() if k in c.team_keys and not k.endswith("@g.us") and len(n or "") >= 4})
-    for chk in c.chats:
+    for chk in ("Project checks", "Sales checks", "Follow up only (CRM card)"):
         c.chats[chk] = [(k, n) for k, n in c.chats[chk] if k not in c.team_keys]
-    # rule 51: a new chat not on Anmol's list and not sorted as internal work gets the sales rules until someone sorts it
+    # a chat that is not in the labels sheet at all needs a label and is not read (23 Dec, item 39: do not read it until settled)
+    labels = CFG.get("wa_labels", [])
+    known_ids = {str(r[1]) for r in labels if r[1]}; known_nm = {norm(r[0]) for r in labels}
     active = {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM wa_messages WHERE time>=? AND COALESCE(from_me,0)=0 AND who!='team'",
                                         (MONITOR_START,))}
-    c.new_chats = [(k, n) for k, n, cat, kind, auto in con.execute(
+    c.needs_label = sorted([(k, n) for k, n in c.wa_names.items()
+                            if labels and k not in known_ids and norm(n) not in known_nm and k in active
+                            and norm(n) not in ("whatsapp", "whatsappbusiness")], key=lambda x: x[1] or "")
+    c.new_chats = [] if labels else [(k, n) for k, n, cat, kind, auto in con.execute(
         "SELECT key, name, category, kind, auto_kind FROM places WHERE platform='whatsapp'").fetchall()
         if k not in listed and k in active and k not in c.team_keys and (cat in (None, "", "Unsorted"))
         and (kind or auto) not in ("internal", "not_ifa", "hiring")]
@@ -323,7 +337,7 @@ def silent_check(con, c, plat, place, msgs, names, owner, extra=None):
     if not ours and not any(not is_team(m[1], names, m[3], m[4]) for m in msgs): return None
     last = max(ours) if ours else t(MONITOR_START + "T00:00:00")
     if hrs(c.now, last) < days * 24: return None
-    board = CLIENT_BOARDS.get(client_name(place)); pid = c.boards.get(board) if board else None
+    board = getattr(c, "chat_board", {}).get(place) or CLIENT_BOARDS.get(client_name(place)); pid = c.boards.get(board) if board else None
     if pid and any(not i["checked"] and not i["is_deleted"] and (i["due_date"] or "")[:10] >= c.today
                    for i in load_items(con, "project_id=?", (pid,)).values()):
         return None
@@ -401,8 +415,8 @@ def chat_checks(con, c, names, out, counted):
                         extra=person_extra(con, c, key, msgs) if not key.endswith("@g.us") else None)
         plog("whatsapp", key, name, 5, m, f"Answered or not due yet: {chat_state(msgs, names)}")
         if m: out.append(m)
-    counted[10] = counted[11] = counted[13] = (len(proj), f"{len(proj)} project chats ({len(c.chats['Project checks'])} WhatsApp, {len(tg)} Telegram)")
-    counted[5] = (len(sales), f"{len(c.chats['Sales checks'])} sales chats on the list + {len(c.new_chats)} unsorted chats with a message since 1 Dec")
+    counted[10] = counted[11] = counted[13] = (len(proj), f"{len(proj)} active client chats ({len(c.chats['Project checks'])} watched WhatsApp chats from the labels sheet, {len(tg)} Telegram)")
+    counted[5] = (len(sales), f"{len(c.chats['Sales checks'])} watched sales chats from the labels sheet" + (f" + {len(c.new_chats)} unsorted chats" if c.new_chats else ""))
     return proj, sales
 
 # ---------------------------------------------------------------- Upwork
@@ -466,7 +480,7 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
                f"Follow-up date {card['due_date'][:10]} is more than {fdays} days ahead")
         out.append(M(14, "crm", name, (name,), f"Old client: {why.lower()}", why + (f" (card “{card['content']}”)" if card else ""),
                      cm, MONITOR_START + "T00:00:00Z", link(card["id"]) if card else crm_link, client=client_name(name)))
-    counted[14] = (len(c.old_clients), f"{len(c.old_clients)} old clients (rows marked “follow up only” in Anmol's list)")
+    counted[14] = (len(c.old_clients), f"{len(c.old_clients)} old clients (Client Completed or Client Lost in the old clients list)")
     # 15 and 17: client cards
     wa_keys = {client_name(n) for n in c.wa_names.values()} - {""}
     wa_norms = {norm(n) for n in c.wa_names.values()}
@@ -694,7 +708,7 @@ def new_blueprint_checks(con, c, out, counted, proj, up_rooms):
         client = client_name(name)
         if not client or client in seen: continue
         seen.add(client); n31 += 1
-        board = CLIENT_BOARDS.get(client); pid = c.boards.get(board) if board else None
+        board = c.chat_board.get(name) or CLIENT_BOARDS.get(client); pid = c.boards.get(board) if board else None
         cards = [i for i in load_items(con, "project_id=? AND is_deleted=0", (pid,)).values() if not i["checked"]] if pid else []
         ok = [i for i in cards if MEETING_CARD.search(i["content"] or "") and
               ((i["is_recurring"] and WEEKLY.search(i["due_string"] or "")) or c.today <= (i["due_date"] or "")[:10] <= week_end)]
@@ -842,6 +856,7 @@ def main():
         c.hiring_chats = [(k, n, wa_msgs(con, k)) for k, n in con.execute(
             "SELECT key, name FROM places WHERE platform='whatsapp' AND category IN ('Hiring','Hackathon')").fetchall()]
         c.hiring_chats = [x for x in c.hiring_chats if x[2]]
+        if CFG.get("wa_labels"): c.hiring_chats = []        # 23 Dec: only Watched chats are read; hiring chats: build nothing yet (item 46)
         c.plog = plog
         bp.run(con, c, M, out, counted, names)
         # group B: the AI checks (once a day; preview until switched on)
@@ -890,6 +905,7 @@ def main():
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))
         con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('v1_missing_chats',?)", (json.dumps(c.missing),))
+        con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('v1_needs_label',?)", (json.dumps(c.needs_label),))
         miss = sum(1 for x in out if x["kind"] == "miss" and not x["dup_of"])
         fault = "; ".join(f"FAULT {k}: {v}" for k, v in c.faulty.items())
         run(con, "v1", not c.faulty, (fault + "; " if fault else "") + f"AI: {ai_note}; {miss} misses counted; {sum(1 for x in out if x['kind'] == 'cleanup')} old cards for cleanup; "

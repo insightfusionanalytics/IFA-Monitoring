@@ -17,6 +17,30 @@ KINDS = {
 EXPECT_MIN = {"whatsapp": 75, "telegram": 15, "todoist": 30, "upwork": 30}
 UPWORK_AGENT_MAX_H = 3
 
+
+_LBL = None
+def _label_state(key, name):
+    """23 Dec: WhatsApp is read only for the chats Watched in Anmol's labels sheet (and old clients for the CRM follow-up).
+    Returns None when no labels sheet is configured, else 'watched', 'unwatched' or 'unlabelled'."""
+    global _LBL
+    if _LBL is None:
+        import json, os, re
+        try:
+            cfg = json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8"))
+        except (OSError, ValueError):
+            cfg = {}
+        n = lambda s: re.sub(r"[^a-z0-9]", "", (s or "").lower())
+        lab = cfg.get("wa_labels", [])
+        watch = [r for r in cfg.get("client_chats", []) if r[2] in ("Project checks", "Sales checks", "AI only (team chat)")]
+        _LBL = {"n": n, "on": bool(lab),
+                "ids": {str(r[1]) for r in lab if r[1]}, "names": {n(r[0]) for r in lab},
+                "w_ids": {str(r[3]) for r in watch if len(r) > 3 and r[3]}, "w_names": {n(r[0]) for r in watch}}
+    L = _LBL
+    if not L["on"]: return None
+    if key in L["w_ids"] or L["n"](name) in L["w_names"]: return "watched"
+    if key in L["ids"] or L["n"](name) in L["names"]: return "unwatched"
+    return "unlabelled"
+
 def _t(s):
     if not s: return None
     s = str(s).replace(" ", "T")
@@ -86,7 +110,12 @@ def places(con, now):
             n_all, n_today = tg_counts.get(r["key"], (0, 0))
         elif p == "upwork":
             n_all = info.get("messages")
-        if kind in ("not_ifa", "archived", "template"):
+        lab = _label_state(r["key"], r["name"]) if p == "whatsapp" else None
+        if lab == "unwatched":
+            status = ("off", "Labelled, not watched: not read (labels sheet)")
+        elif lab == "unlabelled":
+            status = ("decide", "Needs a label: not in the labels sheet, not read")
+        elif kind in ("not_ifa", "archived", "template"):
             status = ("off", {"not_ifa": "Not IFA work", "archived": "Archived in Todoist", "template": "Template or demo, left out"}[kind])
         elif kind in ("unsorted", None, "", "other", "direct"):
             if not last or last < cut_inactive:

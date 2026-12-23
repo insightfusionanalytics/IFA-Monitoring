@@ -131,15 +131,27 @@ def run(con=None):
     team = rules.team_names(con)
     clients = build_clients(con)
     n = 0
+    try:
+        has_labels = bool(json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8")).get("wa_labels"))
+    except (OSError, ValueError):
+        has_labels = False
     for r in con.execute("SELECT platform, key, name, info, COALESCE(kind, auto_kind), cat_by FROM places").fetchall():
-        if r[5] in ("admin", "list"): continue
-        cat, proj, why = categorize(r[0], r[2], json.loads(r[3] or "{}"), r[4], clients, team)
+        if r[5] == "admin": continue
+        if r[5] == "list" and not (has_labels and r[0] == "whatsapp"): continue     # WhatsApp: the labels sheet re-applies every run
+        if has_labels and r[0] == "whatsapp":
+            cat, proj, why = "Unsorted", "", "needs a label: not in the labels sheet, not read"
+        else:
+            cat, proj, why = categorize(r[0], r[2], json.loads(r[3] or "{}"), r[4], clients, team)
         con.execute("UPDATE places SET category=?, project=?, cat_reason=?, cat_by='auto' WHERE platform=? AND key=?", (cat, proj, why, r[0], r[1]))
         n += 1
     n += apply_list_and_suggest(con)
     if own: con.commit(); con.close()
     return n
 
+LABEL_CATS = {("Client", "Active"): ("Project Management", "Active client"), ("Client", "Sales"): ("Sales", "Lead"),
+              ("Client", "*"): ("Project Management", "Inactive client"), ("Team", "*"): ("Management Tasks", "Team"),
+              ("Hiring", "*"): ("Hiring", ""), ("Partner", "*"): ("Rest", "Partner"), ("Community", "*"): ("Rest", "Community"),
+              ("Personal", "*"): ("Rest", "Personal"), ("Unknown", "*"): ("Unsorted", "")}
 LIST_CATS = {"Project checks": ("Project Management", "Active client"), "Sales checks": ("Sales", "Lead"),
              "Follow up only (CRM card)": ("Project Management", "Inactive client")}
 
@@ -158,12 +170,29 @@ def apply_list_and_suggest(con):
         by.setdefault(norm(n), (k, cb))
         if len(digits(n)) >= 8: by.setdefault("tel" + digits(n)[-10:], (k, cb))
     n = 0
-    for name, typ, chk in scope:
+    for row in scope:
+        name, typ, chk = row[:3]
         hit = by.get(norm(name)) or (by.get("tel" + digits(name)[-10:]) if len(digits(name)) >= 8 else None)
         if not hit or hit[1] == "admin" or chk not in LIST_CATS: continue
         cat, label = LIST_CATS[chk]
         con.execute("UPDATE places SET category=?, label=?, cat_reason=?, cat_by='list' WHERE platform='whatsapp' AND key=?",
                     (cat, label, f"Anmol's client list: {chk}", hit[0])); n += 1
+    # 23 Dec: Anmol's WhatsApp labels sheet labels every chat (server config 'wa_labels': [name, chat id, category, stage, watched]).
+    # Matched on the chat id where the sheet has one, else on the exact chat name. It wins over any guess; an admin's choice still wins.
+    try:
+        labels = json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8")).get("wa_labels", [])
+    except (OSError, ValueError):
+        labels = []
+    if labels:
+        keys = {k for k, _, _ in places}
+        for name, cid, cat, stage, watched in labels:
+            hit = (cid, None) if cid and cid in keys else by.get(norm(name))
+            if not hit: continue
+            k = hit[0]
+            if next((cb for kk, _, cb in places if kk == k), None) == "admin": continue
+            dcat, lab = LABEL_CATS.get((cat, stage)) or LABEL_CATS.get((cat, "*")) or ("Unsorted", "")
+            con.execute("UPDATE places SET category=?, label=?, cat_reason=?, cat_by='list' WHERE platform='whatsapp' AND key=?",
+                        (dcat, lab or None, f"Labels sheet: {cat}" + (f", {stage}" if stage else "") + (", watched" if watched else ", not watched"), k)); n += 1
     # Todoist boards: the category Anmol gave each checked board (Todoist boards tab)
     try:
         bc = json.load(open(os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json"), encoding="utf-8")).get("board_categories", {})
@@ -177,7 +206,7 @@ def apply_list_and_suggest(con):
     for key, cat, name in con.execute("SELECT key, category, name FROM places WHERE platform='whatsapp' AND key LIKE '%@g.us' AND category NOT IN ('Unsorted')"):
         for (a,) in con.execute("SELECT DISTINCT lower(author) FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 AND author IS NOT NULL", (key,)):
             groups.setdefault(a, []).append((cat, name))
-    for key, name, info in con.execute("SELECT key, name, info FROM places WHERE platform IN ('whatsapp','telegram') AND category='Unsorted' "
+    for plat, key, name, info in con.execute("SELECT platform, key, name, info FROM places WHERE platform IN ('whatsapp','telegram') AND category='Unsorted' "
                                        "AND COALESCE(cat_by,'auto')!='admin'").fetchall():
         authors = [a for (a,) in con.execute("SELECT DISTINCT lower(author) FROM wa_messages WHERE chat_id=? AND COALESCE(from_me,0)=0 AND author IS NOT NULL", (key,))]
         seen = [g for a in authors for g in groups.get(a, [])]
@@ -190,7 +219,11 @@ def apply_list_and_suggest(con):
             sug, why = "Hiring", "name looks like hiring"
         else:
             sug, why = guess_from_messages(con, key, name)
-        if sug:
+        if labels and plat == "whatsapp":
+            # not in the labels sheet: needs a label and is not read; the guess is only a suggestion for the admin (audit aicats-09)
+            con.execute("UPDATE places SET suggest=?, suggest_why=?, cat_reason='needs a label: not in the labels sheet, not read' "
+                        "WHERE platform='whatsapp' AND key=?", (sug, why, key))
+        elif sug:
             con.execute("UPDATE places SET category=?, cat_reason=?, cat_by='auto', suggest=NULL, suggest_why=NULL WHERE platform IN ('whatsapp','telegram') AND key=?",
                         (sug, why, key))
         else:
