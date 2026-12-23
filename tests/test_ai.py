@@ -2,7 +2,7 @@
 import os, sys, json, tempfile
 from datetime import datetime, timedelta, timezone
 D = tempfile.mkdtemp()
-os.environ.update(COLLECTOR_DB=f"{D}/t.db", UPWORK_AGENT_DB=f"{D}/none.db", AI_SINCE="2026-12-01T00:00:00Z")
+os.environ.update(IFA_OLD_AI_FORCE="yes", COLLECTOR_DB=f"{D}/t.db", UPWORK_AGENT_DB=f"{D}/none.db", AI_SINCE="2026-12-01T00:00:00Z")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from common import db, upsert_place
 import ai, rules

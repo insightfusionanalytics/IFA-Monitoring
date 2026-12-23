@@ -13,10 +13,13 @@ TOKEN = os.environ.get("TODOIST_API_TOKEN", "")
 SHARED_UID = os.environ.get("TODOIST_SHARED_UID", "59146516")   # the shared company Todoist login
 # Client lists stay on the server, not in the code: /etc/ifa-monitor-v1.json (see v1_config.example.json).
 CONFIG_PATH = os.environ.get("IFA_V1_CONFIG", "/etc/ifa-monitor-v1.json")
+CONFIG_ERROR = ""
 def _config():
+    global CONFIG_ERROR
     try:
         with open(CONFIG_PATH, encoding="utf-8") as f: return json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError) as e:
+        CONFIG_ERROR = f"client list config {CONFIG_PATH} could not be read: {str(e)[:80]}"
         return {}
 CFG = _config()
 BOARDS = CFG.get("boards", [])                       # the Todoist boards that are checked
@@ -48,26 +51,25 @@ CHECKS = {   # number: (area, the miss, whose miss)
     18: ("CRM", "Reverse check: a client chat or Upwork room has no card in the CRM", "Keeps the CRM"),
     19: ("Upwork", "A client wrote last and got no reply", "Client's owner"),
     22: ("Upwork", "A new Upwork lead (room) is not in the CRM", "Keeps the CRM"),
-    23: ("Todoist", "A due date was changed (old date, new date, who)", "Person the card is assigned to (who changed it is shown)"),
-    24: ("Todoist", "A card due today or earlier and not done had its date moved", "Person the card is assigned to (who moved it is shown)"),
-    25: ("Todoist", "A person tagged in a comment did not answer within 24 h (switched off 22 Dec: comments are not used)", "Off"),
-    26: ("Todoist", "A card has sat in In Review too long", "Person the card is assigned to"),
-    107: ("Todoist (rule 7)", "A card is past its due date or deadline (counts every day)", "Person the card is assigned to"),
-    119: ("Todoist (rule 19)", "A card has no owner or no due date", "Whoever added it"),
-    31: ("Todoist, projects (new blueprint)", "The weekly meeting with an active client is not scheduled", "Client's owner"),
-    32: ("Upwork (new blueprint)", "A warning about our own Upwork account is not in Todoist the same day", "Anmol"),
+    23: ("Todoist", "A due date was changed (old date, new date, who)", "The person who changed the date"),
+    24: ("Todoist", "A card due today or earlier and not done had its date moved", "The person who changed the date"),
+    25: ("Todoist", "A comment that tags a person has no real answer within 24 h (comments are read for nothing else)", "The person tagged, else the card owner"),
+    26: ("Todoist", "A card has sat in In Review for over 24 hours (a miss for whoever has to review it)", "The reviewer (current assignee)"),
+    31: ("Todoist tasks", "An open card is past its due date (a miss every day until ticked or its date changes)", "The card's owner"),
+    32: ("Todoist tasks", "A card added to Todoist has no owner or no due date after 24 hours", "Whoever added the card"),
+    901: ("Todoist, projects (old blueprint extra)", "The weekly meeting with an active client is not scheduled", "Client's owner"),
+    902: ("Upwork (old blueprint extra)", "A warning about our own Upwork account is not in Todoist the same day", "Anmol"),
 }
 # 22 Dec meeting: the checks are fixed in advance. Each source has a known set of checks; nothing is made up from comments.
 # (source, what one item is, live checks, checks that exist but are off or waiting, why they are off)
 CHECK_MAP = [
-    ("WhatsApp and Telegram client groups", "one active client chat", [10, 11, 13, 31, 1034], [6, 7, 8, 1365, 1041, 1369],
+    ("WhatsApp and Telegram client groups", "one active client chat", [10, 11, 13, 901, 1034], [6, 7, 8, 1365, 1041, 1369],
      "AI checks 6, 7, 8 and the AI blueprint checks are in preview until Anmol approves"),
     ("WhatsApp sales chats", "one lead chat", [4, 5, 1034], [1, 2, 3], "1 and 2 are AI (preview); 3 needs Calendly and Calendar (set aside)"),
-    ("Upwork client rooms", "one client or lead room", [19, 22, 1111, 1114, 32], [20], "20 needs Upwork access to offers and invitations"),
+    ("Upwork client rooms", "one client or lead room", [19, 22, 1111, 1114, 902], [20], "20 needs Upwork access to offers and invitations"),
     ("Upwork applicant rooms", "one applicant room", [1139], [], ""),
     ("WhatsApp hiring groups", "one hiring or hackathon group", [1044], [], ""),
-    ("Todoist cards on the checked boards", "one open card", [23, 24, 26, 107, 119, 1395, 1400, 1402], [25],
-     "25 (comment answered) switched off 22 Dec: comments are not used"),
+    ("Todoist cards on the checked boards", "one open card", [23, 24, 25, 26, 31, 32, 1395, 1400, 1402], [], ""),
     ("Todoist, per person", "one team member's day", [1401], [], ""),
     ("CRM Workflow board", "one client or lead card", [14, 15, 16, 17, 18, 1346], [], ""),
     ("Team", "one team member's working day", [1371], [], ""),
@@ -76,11 +78,11 @@ CHECK_MAP = [
      "not connected yet, as agreed"),
 ]
 
-LABEL = lambda no: bp.LABEL(no) if no > bp.BP else f"Rule {no - 100}" if no > 100 else str(no)
+LABEL = lambda no: bp.LABEL(no) if no > bp.BP else f"Extra {no - 900}" if no > 900 else f"Rule {no - 100}" if no > 100 else str(no)
 BP_CHECKS = {bp.BP + n: v for n, v in bp.CHECKS.items()}
 SETTINGS.update(bp.ROLE_SETTINGS)
-SETTINGS["ai_mode"] = ("preview", "AI checks: off, preview (runs once a day, shown on the AI tab, not counted) or on (counted). Switch on after Anmol approves the cost")
-STAGE1 = [n for n in range(1, 31) if n not in (1, 2, 6, 7, 8)]
+SETTINGS["ai_mode"] = ("off", "AI checks: off, preview (runs once a day, shown on the AI tab, not counted) or on (counted). Switch on after Anmol approves the cost")
+STAGE1 = [n for n in range(1, 33) if n not in (1, 2, 6, 7, 8)]
 NOT_LIVE = {3: "Set aside: Calendly and Google Calendar are not connected yet.", 9: "Set aside: Calendly, Zoom and Google Calendar are not connected yet.", 12: "Set aside: Google Calendar and Zoom are not connected yet.", 20: "Needs Upwork access to invitations and offers; the Upwork agent does not read them yet.", 21: "Set aside: Gmail is not connected yet.", 27: "Set aside: Zoom is not connected yet.", 28: "Set aside: Zoom is not connected yet.", 29: "Set aside: Google Calendar and Calendly are not connected yet.", 30: "Set aside: Google Calendar and Calendly are not connected yet.", 1: "Stage 2 (AI): off until Anmol approves the cost.", 2: "Stage 2 (AI): off until Anmol approves the cost.", 6: "Stage 2 (AI): off until Anmol approves the cost.", 7: "Stage 2 (AI): off until Anmol approves the cost.", 8: "Stage 2 (AI): off until Anmol approves the cost."}
 LATER = {20: "Upwork: invitation or offer not answered (needs Upwork API access to offers and invitations; the agent does not read them)",
          22: "Upwork: new invitations and offers not in the CRM (same access; rooms are already checked)",
@@ -89,16 +91,28 @@ LATER = {20: "Upwork: invitation or offer not answered (needs Upwork API access 
 SET_ASIDE = "3, 9, 12, 21, 27, 28, 29, 30 and the Freelancer.com half of 18–22 (Freelancer, Gmail, Calendar, Calendly, Zoom: set aside for now)"
 
 # our message that is not a real answer: emoji only, or a short holding / acknowledging message (rules 32, 47, 52)
-HOLDING = re.compile(r"\b(ok(ay)?|noted|sure|will (check|do|update|confirm|revert|get back|look|share|send|let you know)|let me (check|see|confirm)|"
-                     r"checking|on it|got it|give me (some )?time|get back to you|thanks?|thank you|👍|🙏)\b", re.I)
-PROMISE = re.compile(r"\b(will (check|update|confirm|revert|get back|look into|let you know|share|send)|let me (check|see|confirm|look)|"
-                     r"i'?ll (check|update|confirm|revert|get back|look into|let you know|share|send)|checking (it|this|on)|give me (some )?time|"
-                     r"get back to you)\b", re.I)
+# 23 Dec audit (core-01): our message is NOT a real reply only when the whole message is an acknowledgement or a holding
+# phrase ("ok", "thanks", "let me look into this", "will review and revert", "okay I will amend it"). A message that says
+# something of its own ("Thanks, deployed the fix, please check") is a real reply, whatever polite words it carries.
+HOLD_WORDS = set("""ok okay k kk sure thanks thank thx ty you u noted got it great perfect cool fine alright i we i'll we'll ill well will
+shall would can let me us look looking looked into check checking checked review reviewing revert reverting get getting back to you
+confirm confirming update updating share sharing send sending do doing on it this that these the a an and or for in now today tonight
+tomorrow soon shortly asap sir bro dear maam ma'am please pls are am is be it's its i'm we're just some time give minutes min mins
+hour hours morning evening eod by end of day amend amending work working try trying see seeing know let's lets also
+will be from side our my your team""".split())
+HOLDING = re.compile(r"\b(will (check|do|update|confirm|revert|get back|look|share|send|amend|review|fix)|let me (check|see|confirm|look)|"
+                     r"look(ing)? into|review and revert|checking|on it|give me (some )?time|get back to you)\b", re.I)
+PROMISE = re.compile(r"\b(will (check|update|confirm|revert|get back|look into|let you know|share|send|review|amend)|let me (check|see|confirm|look)|"
+                     r"i'?ll (check|update|confirm|revert|get back|look into|let you know|share|send|review)|checking (it|this|on)|give me (some )?time|"
+                     r"get back to you|look(ing)? into|review and revert)\b", re.I)
 
 def real_reply(text):
     x = (text or "").strip()
     if not re.search(r"[A-Za-z0-9]", x): return False                    # emoji, sticker or media only
-    return not (HOLDING.search(x) and len(x) < 120)
+    if re.fullmatch(r"\[[^\]]*\]", x): return False                     # media placeholder only
+    words = re.findall(r"[a-z0-9']+", x.lower())
+    content = [w for w in words if w not in HOLD_WORDS]
+    return len(content) >= 2 or (len(content) == 1 and not HOLDING.search(x) and len(words) <= 3)
 
 def norm(s): return re.sub(r"[^a-z0-9]", "", (s or "").lower())
 def digits(s): return re.sub(r"\D", "", s or "")
@@ -168,10 +182,11 @@ class Ctx:
     pass
 
 def load(con, S):
-    c = Ctx(); c.S = S
+    c = Ctx(); c.S = S; c.faulty = {}
     c.now = datetime.now(timezone.utc)
     c.today = c.now.astimezone(IST).strftime("%Y-%m-%d")
-    c.switch_on = S.get("switch_on") or c.today
+    try: c.switch_on = datetime.strptime(S.get("switch_on") or "", "%Y-%m-%d").strftime("%Y-%m-%d")   # a bad value must not stop the run
+    except ValueError: c.switch_on = c.today
     c.default_owner, c.crm_owner = S["default_owner"], S["crm_owner"]
     scope = CFG.get("client_chats", [])               # [chat name, group or one to one, which checks]
     c.wa_names = dict(con.execute("SELECT key, name FROM places WHERE platform='whatsapp'").fetchall())
@@ -189,12 +204,21 @@ def load(con, S):
             if key: c.chats[chk].append((key, name))
             elif chk != "Follow up only (CRM card)": c.missing.append(name)
     c.old_clients = [n for n, typ, chk in scope if chk == "Follow up only (CRM card)"]
+    # 23 Dec audit (core-04, aicats-10): team and contractor chats (Team in Anmol's labels sheet, kept in the server config)
+    # are never judged as clients or leads, and the person in a team 1:1 counts as us in every chat.
+    tc = CFG.get("team_chats", [])                    # [chat name, chat id or ""]
+    team_ids = {str(i) for _, i in tc if i}
+    team_nm = {norm(n) for n, _ in tc}
+    c.team_keys = {k for k, n in c.wa_names.items() if k in team_ids or norm(n) in team_nm}
+    c.team_people = sorted({(n or "").lower() for k, n in c.wa_names.items() if k in c.team_keys and not k.endswith("@g.us") and len(n or "") >= 4})
+    for chk in c.chats:
+        c.chats[chk] = [(k, n) for k, n in c.chats[chk] if k not in c.team_keys]
     # rule 51: a new chat not on Anmol's list and not sorted as internal work gets the sales rules until someone sorts it
     active = {r[0] for r in con.execute("SELECT DISTINCT chat_id FROM wa_messages WHERE time>=? AND COALESCE(from_me,0)=0 AND who!='team'",
                                         (MONITOR_START,))}
     c.new_chats = [(k, n) for k, n, cat, kind, auto in con.execute(
         "SELECT key, name, category, kind, auto_kind FROM places WHERE platform='whatsapp'").fetchall()
-        if k not in listed and k in active and (cat in (None, "", "Unsorted"))
+        if k not in listed and k in active and k not in c.team_keys and (cat in (None, "", "Unsorted"))
         and (kind or auto) not in ("internal", "not_ifa", "hiring")]
     fs = dict(con.execute("SELECT key, first_seen FROM places WHERE platform='whatsapp'").fetchall())
     c.new_since_switch_on = {k for k, _ in c.new_chats if (fs.get(k) or "")[:10] > c.switch_on}
@@ -236,8 +260,15 @@ def card_for(c, name, wa_key=None):
     if wa_key and ("wa:" + norm(c.wa_names.get(wa_key, ""))) in c.card_by_key:
         return c.card_by_key["wa:" + norm(c.wa_names[wa_key])]
     if ("wa:" + norm(name)) in c.card_by_key: return c.card_by_key["wa:" + norm(name)]
+    # 23 Dec audit (core-12, aicats-11): a first name alone is not the same client. A person's name with a surname matches a CRM
+    # card only when the card names that person in full; group names ("IFA - Client - Bot - Arlo - Crypto") keep the name match.
     k = client_name(name)
-    return c.card_by_key.get(k) if k else None
+    card = c.card_by_key.get(k) if k else None
+    if card and " - " not in (name or ""):
+        words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z']+", name or "") if w.lower() not in STOP]
+        text = ((card.get("content") or "") + " " + (card.get("wa_line") or "") + " " + (card.get("description") or "")).lower()
+        if len(words) >= 2 and not all(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2]): return None
+    return card
 
 def owner_of(c, name, wa_key=None):
     card = card_for(c, name, wa_key)
@@ -254,7 +285,8 @@ def card_owner(c, it):
     return c.users.get(str(r)) if r and str(r) != SHARED_UID else None
 
 def wa_msgs(con, key):
-    return [(t(r[0]), r[1], r[2], bool(r[3]), r[4] == "team" and not r[1]) for r in con.execute(
+    # 23 Dec audit (core-04): the extension's who='team' mark is used for every message, not only when the author is empty
+    return [(t(r[0]), r[1], r[2], bool(r[3]), r[4] == "team") for r in con.execute(
         "SELECT time, author, text, from_me, who FROM wa_messages WHERE chat_id=? AND time>=? "
         "AND mtype NOT IN ('revoked','call_log','e2e_notification') ORDER BY time", (key, MONITOR_START))]
 
@@ -334,6 +366,15 @@ def chat_state(msgs, names):
 
 def chat_checks(con, c, names, out, counted):
     tg = [(str(r[0]), r[1]) for r in con.execute("SELECT key, name FROM places WHERE platform='telegram' AND COALESCE(kind,auto_kind)='client'")]
+    # 23 Dec audit (APP-02): a Telegram feed that runs but has saved no group message for 7 days is a source fault; its
+    # client groups are not judged on missing data and their open misses stay open.
+    week = (c.now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+    if tg and not con.execute("SELECT 1 FROM tg_messages WHERE time>=? LIMIT 1", (week,)).fetchone():
+        c.faulty["telegram"] = "Telegram feed saved no group message in 7 days (the bot may not see the messages)"
+        tg = []
+    wa_run = con.execute("SELECT at FROM runs WHERE source='whatsapp' AND ok=1").fetchone()
+    if wa_run and hrs(c.now, t(wa_run[0])) > float(c.S.get("feed_fault_hours") or 3):
+        c.faulty["whatsapp"] = f"WhatsApp feed silent since {fmt(t(wa_run[0]))} IST"
     proj = [("whatsapp", k, n) for k, n in c.chats["Project checks"]] + [("telegram", k, n) for k, n in tg]
     c.project_and_sales = []
     for plat, key, name in proj:
@@ -366,16 +407,19 @@ def chat_checks(con, c, names, out, counted):
 
 # ---------------------------------------------------------------- Upwork
 def upwork(con, c, names, out, counted):
+    # 23 Dec audit (core-13): an unreadable Upwork database is a source fault: the run says so and no Upwork miss is closed
     try:
+        if not os.path.exists(AGENT_DB): raise FileNotFoundError(AGENT_DB)
         a = sqlite3.connect(f"file:{AGENT_DB}?mode=ro", uri=True, timeout=30)
-    except Exception:
+        rooms = {r[0]: {"name": r[1] or r[2] or r[0], "topic": r[3], "first": r[4], "stage": r[5]} for r in
+                 a.execute("SELECT room_id, contact, name, topic, first_message_at, stage FROM rooms")}
+        by = {}
+        for room, ts, sender, text, me in a.execute("SELECT room_id, created_at, sender, text, is_own FROM messages WHERE created_at>=? ORDER BY room_id, created_at", (MONITOR_START,)):
+            by.setdefault(room, []).append((t(ts), sender, text, bool(me), False))
+    except Exception as e:
+        c.faulty["upwork"] = f"Upwork database could not be read ({str(e)[:60]})"
         return []
     cats = {r[0]: (r[1], r[2] or r[3]) for r in con.execute("SELECT key, category, kind, auto_kind FROM places WHERE platform='upwork'")}
-    rooms = {r[0]: {"name": r[1] or r[2] or r[0], "topic": r[3], "first": r[4], "stage": r[5]} for r in
-             a.execute("SELECT room_id, contact, name, topic, first_message_at, stage FROM rooms")}
-    by = {}
-    for room, ts, sender, text, me in a.execute("SELECT room_id, created_at, sender, text, is_own FROM messages WHERE created_at>=? ORDER BY room_id, created_at", (MONITOR_START,)):
-        by.setdefault(room, []).append((t(ts), sender, text, bool(me), False))
     client_rooms = []
     c.hiring_rooms = set()
     for room, info in rooms.items():
@@ -500,8 +544,12 @@ def todoist_checks(con, c, out, counted):
     pids = list(c.boards.values()); pname = {v: k for k, v in c.boards.items()}
     ph = ",".join("?" * len(pids))
     items = load_items(con, f"project_id IN ({ph})", pids)
-    review = {r[0] for r in con.execute(f"SELECT id FROM td_sections WHERE is_deleted=0 AND project_id IN ({ph}) "
-                                        "AND lower(name) LIKE '%review%' AND lower(name) NOT LIKE '%to review%'", pids)}
+    # 23 Dec audit (core-09): an In Review column is named "In Review", "Internal Review", "Review" or "To Review"; a finished column
+    # like "Reviewed - sent to client" is not, and only the CRM board's "Inbox - To Review" is left out.
+    crm_id = c.boards.get("CRM Workflow")
+    review = {r[0] for r in con.execute(f"SELECT id, name, project_id FROM td_sections WHERE is_deleted=0 AND project_id IN ({ph})", pids)
+              if re.search(r"\breview\b", r[1] or "", re.I) and not re.search(r"\breviewed\b", r[1] or "", re.I)
+              and not (r[2] == crm_id and re.search(r"inbox", r[1] or "", re.I))}
     skip_sec = {r[0] for r in con.execute(f"SELECT id FROM td_sections WHERE project_id IN ({ph}) AND (lower(name) LIKE '%reference%' "
                                           "OR lower(name) LIKE '%guideline%')", pids)}
     # 23 and 24: due date changes
@@ -520,17 +568,16 @@ def todoist_checks(con, c, out, counted):
         it = items.get(e["item_id"], {})
         title = x.get("content") or it.get("content") or "?"
         out.append(M(23, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Date moved {od} → {nd}: {title}",
-                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", card_owner(c, it) or who(c, e["initiator"]), iso(when), link(e["item_id"]), kind="info"))
+                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", who(c, e["initiator"]), iso(when), link(e["item_id"]), kind="info"))
         if o.astimezone(IST).date() <= when.astimezone(IST).date() and it and not it.get("checked") and not it.get("is_deleted"):
             out.append(M(24, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Due {od}, not done, moved to {nd}: {title}",
                          f"Moved by {who(c, e['initiator'])} on {fmt(when)} IST; card still open. Flagged to Anmol.",
-                         card_owner(c, it) or who(c, e["initiator"]), iso(when), link(e["item_id"])))
+                         who(c, e["initiator"]), iso(when), link(e["item_id"])))
     counted[23] = counted[24] = (len(ev), f"{len(ev)} card updates read; {n23} were date changes")
-    # 25: switched off 22 Dec (Ajinkya / Anmol): comments may be out of date, so no check or owner comes from them.
+    # 25 (kept on, 22 Dec): a person tagged in a comment must answer within 24 h. Comments are read for nothing else.
     clim = float(c.S["comment_hours"])
     rows = con.execute(f"SELECT n.* FROM td_notes n JOIN td_items i ON i.id=n.item_id WHERE n.is_deleted=0 AND i.project_id IN ({ph}) "
                        "AND n.posted_at>=? ORDER BY n.posted_at", pids + [MONITOR_START]).fetchall()
-    rows = []                                   # switched off: nothing below runs
     by_item = {}
     for n in rows: by_item.setdefault(n["item_id"], []).append(n)
     asked = 0
@@ -552,7 +599,7 @@ def todoist_checks(con, c, out, counted):
             out.append(M(25, "todoist", pname.get(it.get("project_id"), ""), (n["id"],), f"Comment not answered: {it.get('content') or '?'}",
                          f"Comment by {who(c, n['posted_uid'])} on {fmt(t(n['posted_at']))} IST; no real answer since",
                          owner, n["posted_at"], link(item_id), re.sub(r"\(todoist-mention://[^)]*\)", "", body)))
-    counted[25] = (0, "Switched off 22 Dec: comments are not used. A card's state comes only from its section and who it is assigned to")
+    counted[25] = (len(rows), f"{len(rows)} comments read for a tag; {asked} tagged someone")
     # 26: In Review too long
     rlim = float(c.S["review_hours"]); n26 = 0
     for it in items.values():
@@ -560,52 +607,60 @@ def todoist_checks(con, c, out, counted):
         n26 += 1
         moved = [r for r in con.execute("SELECT event_date, extra, event_type FROM td_activity WHERE item_id=? ORDER BY event_date DESC", (it["id"],))
                  if r[2] == "moved" and json.loads(r[1] or "{}").get("section_id") == it["section_id"]]
-        since = t(moved[0][0]) if moved else t(it["updated_at"] or it["added_at"])
+        since = t(moved[0][0]) if moved else t(it["added_at"] or it["updated_at"])
         if not since or hrs(c.now, since) < rlim: continue
-        out.append(M(26, "todoist", pname.get(it["project_id"], ""), (it["id"], it["section_id"], iso(since)),
+        out.append(M(26, "todoist", pname.get(it["project_id"], ""), (it["id"], it["section_id"]),   # id does not move with an edit (core-10)
                      f"In Review for {int(hrs(c.now, since) // 24)} day(s): {it['content']}",
                      f"In Review since {fmt(since)} IST" + ("" if moved else " (at least)"),
-                     card_owner(c, it) or "Not assigned", iso(since), link(it["id"])))
+                     card_owner(c, it) or "Needs an owner", iso(since), link(it["id"])))
     counted[26] = (n26, f"{n26} cards sitting in an In Review section")
-    # rule 7: overdue counts every day; rule 46: a card in In Review is not overdue; rule 19: every card has an owner and a date;
-    # rule 55: cards already in that state before switch-on are listed once for cleanup, not counted
+    # 31 (was rule 7): an open card past its due date is a miss every day until it is ticked or its date changes. A Todoist deadline
+    # counts as a date; Completed cards are skipped; a card in In Review stops counting for the person who did it (rule 46);
+    # repeating cards count too (23 Dec audit core-07). Late before 1 Dec = old backlog, listed once, not counted.
+    # 32 (was rule 19): a card added from switch-on day with no owner or no due date 24 h after it was added; whoever added it.
+    # A card in a Backlog section may have no owner and no date (23 Dec). The shared login counts as no owner.
     crm = c.boards.get("CRM Workflow")
+    backlog = {r[0] for r in con.execute("SELECT id FROM td_sections WHERE lower(name) LIKE '%backlog%'")}
     n7 = n19 = 0
     for it in items.values():
         if it["checked"] or it["is_deleted"] or it["section_id"] in skip_sec or (it["content"] or "").startswith("*"): continue
         if it["project_id"] == crm: continue                       # CRM cards are covered by checks 14 to 17
         board = pname.get(it["project_id"], "")
         owner = card_owner(c, it)
-        if it["due_date"] and not it["is_recurring"]: n7 += 1
         late_on = it["due_date"] or it.get("deadline")
-        if late_on and not it["is_recurring"] and it["section_id"] not in review:
+        if it.get("deadline") and it["due_date"] and it["deadline"][:10] < it["due_date"][:10]: late_on = it["deadline"]   # the earlier date
+        if late_on: n7 += 1
+        if late_on and it["section_id"] not in review:
             due = t(late_on) + (timedelta(days=1) if len(late_on) == 10 else timedelta(0))
             if due <= c.now:
                 old = late_on[:10] < MONITOR_START
-                what = "deadline" if not it["due_date"] else "due date"
-                out.append(M(107, "todoist", board, (it["id"], late_on),
-                             f"{'Old card past its ' + what if old else 'Past its ' + what} {late_on[:10]}: {it['content']}",
-                             f"Assigned to {owner or 'nobody'}" + (". Late before 1 Dec: old backlog, listed once, not counted." if old else
+                what = "deadline" if late_on != it["due_date"] else "due date"
+                rep_ = " (repeating card)" if it["is_recurring"] else ""
+                out.append(M(31, "todoist", board, (it["id"], late_on),
+                             f"{'Old card past its ' + what if old else 'Past its ' + what} {late_on[:10]}: {it['content']}{rep_}",
+                             f"Assigned to {owner or 'nobody: needs an owner'}" + (". Late before 1 Dec: old backlog, listed once, not counted." if old else
                                                                    f". Day {day_n(due, 0, c.now)} late."),
-                             owner or "Not assigned", iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
-        if not owner or not (it["due_date"] or it.get("deadline")):
+                             owner or "Needs an owner", iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
+        dated = it["due_date"] or it.get("deadline") or it["is_recurring"]
+        if (not owner or not dated) and it["section_id"] not in backlog:
             n19 += 1
             added = t(it["added_at"]) if it["added_at"] else None
             if added and hrs(c.now, added) < float(c.S["card_hours"]): continue
             old = (it["added_at"] or "")[:10] < c.switch_on
-            lack = " and ".join(x for x, ok in (("owner", owner), ("due date", it["due_date"] or it.get("deadline"))) if not ok)
-            out.append(M(119, "todoist", board, (it["id"], lack), f"{'Old card' if old else 'Card'} with no {lack}: {it['content']}",
-                         f"Added by {who(c, it['added_by_uid'])}" + (" before switch-on: listed once for cleanup, not counted." if old else ""),
+            lack = " and ".join(x for x, ok in (("owner", owner), ("due date", dated)) if not ok)
+            out.append(M(32, "todoist", board, (it["id"], lack), f"{'Old card' if old else 'Card'} with no {lack}: {it['content']}",
+                         f"Added by {who(c, it['added_by_uid'])}" + (" before switch-on: listed once for cleanup, not counted." if old else
+                                                                    "; needs an owner and a due date, or a move to Backlog"),
                          who(c, it["added_by_uid"]) if it.get("added_by_uid") else c.default_owner, it["added_at"] or MONITOR_START,
                          link(it["id"]), kind="cleanup" if old else "miss"))
-    counted[107] = (n7, f"{n7} open cards with a due date on the 13 non-CRM boards, plus cards with only a Todoist deadline (repeating cards left out)")
-    counted[119] = (sum(1 for i in items.values() if not i["checked"] and not i["is_deleted"]), f"{n19} open cards without an owner or a date")
+    counted[31] = (n7, f"Checked: {n7} open cards with a due date or a Todoist deadline on the 13 non-CRM boards (repeating cards included)")
+    counted[32] = (n19, f"{n19} open cards without an owner or a date, outside Backlog sections")
     # every check made on every card, with its result: the board page shows them card by card
     done_ids = done_sections(con)
     flagged = {}
     for x in out:
         m_ = re.search(r"/task/([A-Za-z0-9]+)", x.get("link") or "")
-        if m_ and x["check_no"] in (24, 25, 26, 107, 119) and x["kind"] in ("miss", "cleanup"):
+        if m_ and x["check_no"] in (24, 25, 26, 31, 32) and x["kind"] in ("miss", "cleanup"):
             flagged.setdefault((x["check_no"], m_.group(1)), x)
     for it in items.values():
         if it["is_deleted"] or it["project_id"] == crm or (it["content"] or "").startswith("*"): continue
@@ -618,10 +673,12 @@ def todoist_checks(con, c, out, counted):
             PLOG.append(("todoist", key, board, no, "not done" if x and x["kind"] == "miss" else "old" if x else "ok",
                          f"{title}|" + (x["title"] + ". " + x["detail"] if x else ok_text), it["id"]))
         late_on = it["due_date"] or it.get("deadline")
-        lg(107, f"Not late (due {late_on[:10]})" if late_on else "No due date to be late against")
-        lg(119, "Has an owner and a date")
+        lg(31, f"Not late (due {late_on[:10]})" if late_on else "No due date to be late against")
+        lg(32, "In a Backlog section: no owner or date needed" if it["section_id"] in backlog else "Has an owner and a date")
         lg(24, "Date not moved after it was due")
         if it["section_id"] in review: lg(26, f"In Review for less than {c.S['review_hours']} h")
+        if any(n_ for n_ in con.execute("SELECT 1 FROM td_notes WHERE item_id=? AND content LIKE '%todoist-mention://%' LIMIT 1", (it["id"],))):
+            lg(25, "Every tagged person answered")
 
 # ---------------------------------------------------------------- new Monitoring Blueprint (22 Dec): checks not covered above
 MEETING_CARD = re.compile(r"\b(meeting|meet|call|sync|catch ?up|check[- ]?in|stand ?up|zoom|review session|demo)\b", re.I)
@@ -642,12 +699,12 @@ def new_blueprint_checks(con, c, out, counted, proj, up_rooms):
         ok = [i for i in cards if MEETING_CARD.search(i["content"] or "") and
               ((i["is_recurring"] and WEEKLY.search(i["due_string"] or "")) or c.today <= (i["due_date"] or "")[:10] <= week_end)]
         if ok: continue
-        out.append(M(31, plat, name, (client, c.today[:8] + "w" + str(c.now.astimezone(IST).isocalendar()[1])),
+        out.append(M(901, plat, name, (client, c.today[:8] + "w" + str(c.now.astimezone(IST).isocalendar()[1])),
                      "Weekly client meeting not scheduled",
                      (f"No repeating meeting card and no meeting card dated in the next 7 days on “{board}”" if pid
                       else "No Todoist board linked to this client, so no meeting can be scheduled there"),
                      owner_of(c, name, key if plat == "whatsapp" else None), c.today + "T00:00:00+05:30", client=client))
-    counted[31] = (n31, f"{n31} active clients checked for a weekly meeting card")
+    counted[901] = (n31, f"{n31} active clients checked for a weekly meeting card")
     # 32: a warning about our own account must be in Todoist the same day (reads Upwork rooms and team chats; email warnings need Gmail)
     n32 = 0
     since = MONITOR_START
@@ -671,10 +728,10 @@ def new_blueprint_checks(con, c, out, counted, proj, up_rooms):
         if any((i["added_at"] or "")[:10] >= day for i in cards): continue
         end = datetime.fromisoformat(day).replace(tzinfo=IST) + timedelta(days=1)
         if c.now < end: continue
-        out.append(M(32, plat, key, (key, iso(when)), "Account warning not put in Todoist",
+        out.append(M(902, plat, key, (key, iso(when)), "Account warning not put in Todoist",
                      f"Warning seen {fmt(when)} IST; no Todoist card about it was added that day", c.S.get("role_founder") or "Anmol",
                      iso(end), evidence=(text or "")[:400]))
-    counted[32] = (n32, f"{n32} account warnings found in Upwork rooms and chats (warnings sent by email need Gmail, set aside)")
+    counted[902] = (n32, f"{n32} account warnings found in Upwork rooms and chats (warnings sent by email need Gmail, set aside)")
 
 # ---------------------------------------------------------------- categories (Telegram and Upwork) and dedupe
 def categorise(con, c, up_rooms):
@@ -708,12 +765,13 @@ def categorise(con, c, up_rooms):
 
 PRIORITY = {10: 0, 5: 0, 19: 0, 13: 1, 11: 2}
 def dedupe(out):
-    """Rules 8 and 57: the same client caught by two chat checks on the same day, or in both WhatsApp and Telegram, is one miss."""
+    """Rules 8 and 57: the same item (one client, one waiting message) caught by two checks, or in both WhatsApp and Telegram, is one miss."""
     first = {}
     for x in sorted(out, key=lambda x: (PRIORITY.get(x["check_no"], 9), x["since"] or "")):
         x["dup_of"] = None
         if x["check_no"] not in PRIORITY or not x.get("client"): continue
-        k = x["client"]
+        # 23 Dec audit (core-12): only the SAME item is merged: same client and the same waiting message, not just one first name
+        k = (x["client"], (x["since"] or "")[:16])
         if k in first:
             x["dup_of"] = first[k]["id"]
             first[k]["detail"] += f" · Also: check {LABEL(x['check_no'])} on {x['place']} ({x['title']})"
@@ -768,8 +826,11 @@ def main():
             try: sync_activity(con, boards)
             except Exception as e: note = f"Todoist activity not refreshed this run ({str(e)[:60]}); using what we have"
         con.commit()
+        if CONFIG_ERROR or not BOARDS:
+            run(con, "v1", False, "FAULT: " + (CONFIG_ERROR or "no boards in the client list config") + "; nothing checked, open misses kept")
+            con.commit(); return
         c = load(con, S)
-        names = team_names(con)
+        names = team_names(con) + [p for p in getattr(c, "team_people", []) if p not in team_names(con)]
         out, counted = [], {}
         proj, sales = chat_checks(con, c, names, out, counted)
         up_rooms = upwork(con, c, names, out, counted)
@@ -817,8 +878,12 @@ def main():
                         "VALUES(:id,:check_no,:platform,:place,:title,:detail,:evidence,:owner,:since,:link,:kind,:dup_of,:n,:n) ON CONFLICT(id) DO UPDATE SET "
                         "title=excluded.title, detail=excluded.detail, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, "
                         "dup_of=excluded.dup_of, last_seen=excluded.last_seen, closed_at=NULL", row)
-        for (i,) in con.execute("SELECT id FROM v1_misses WHERE closed_at IS NULL").fetchall():
-            if i not in ids: con.execute("UPDATE v1_misses SET closed_at=? WHERE id=?", (n, i))
+        # a faulty source closes nothing: its open misses stay open until the source is read again (23 Dec audit core-13)
+        keep_plat = set(c.faulty)
+        keep_checks = {18, 19, 22} if "upwork" in c.faulty else set()
+        for (i, plat_, no_) in con.execute("SELECT id, platform, check_no FROM v1_misses WHERE closed_at IS NULL").fetchall():
+            if i not in ids and plat_ not in keep_plat and no_ not in keep_checks:
+                con.execute("UPDATE v1_misses SET closed_at=? WHERE id=?", (n, i))
         con.execute("DELETE FROM v1_place_log")
         con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,at) VALUES(?,?,?,?,?,?,?,?)", [p + (n,) for p in PLOG])
         con.execute("DELETE FROM v1_checked")
@@ -826,7 +891,8 @@ def main():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))
         con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('v1_missing_chats',?)", (json.dumps(c.missing),))
         miss = sum(1 for x in out if x["kind"] == "miss" and not x["dup_of"])
-        run(con, "v1", True, f"AI: {ai_note}; {miss} misses counted; {sum(1 for x in out if x['kind'] == 'cleanup')} old cards for cleanup; "
+        fault = "; ".join(f"FAULT {k}: {v}" for k, v in c.faulty.items())
+        run(con, "v1", not c.faulty, (fault + "; " if fault else "") + f"AI: {ai_note}; {miss} misses counted; {sum(1 for x in out if x['kind'] == 'cleanup')} old cards for cleanup; "
                              f"{sum(1 for x in out if x['check_no'] == 23)} date changes" + (f"; {note}" if note else ""))
     except Exception as e:
         run(con, "v1", False, e); con.commit(); raise

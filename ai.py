@@ -169,6 +169,9 @@ def item_id(platform, key, quote):
 
 # ---------- main ----------
 def main(dry=False):
+    """Retired 23 Dec (audit aicats-01): the old phase-3 AI never runs again. The only AI stage is ai_v1, behind ai_mode."""
+    if os.environ.get("IFA_OLD_AI_FORCE") != "yes":
+        return "old AI retired: use ai_v1 (ai_mode setting); nothing run"
     con = db()
     now = datetime.now(timezone.utc)
     log = {"calls": 0, "tokens": 0, "dropped": 0}

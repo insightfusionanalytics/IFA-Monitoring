@@ -168,7 +168,7 @@ def _page(title, body, user=None, active="", counts=None):
     except Exception:
         h = []
     nav = lambda href, key, icon, label, extra="": (f'<a href="{href}" class="{"on" if active == key else ""}">{ICON[icon]}{E(label)}{extra}</a>')
-    nd = counts.get("not_done")
+    nd = counts.get("not_done") if "not_done" in counts else not_done_count()
     side = (
         '<aside class="side" id="side"><div class="topbar"><div class="brand"><span class="wordmark">IFA</span><span class="app">Monitoring</span></div>'
         f'<button class="menu-btn" type="button" aria-label="Menu" onclick="document.getElementById(\'side\').classList.toggle(\'open\')">{ICON["menu"]}</button></div>'
@@ -265,7 +265,7 @@ def v1_item(m, show_open=True):
             f'<div class="side-r"><span class="chip cno">{E(("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"]))}</span>'
             f'<span class="chip grey">{E(age_text(since))}</span>{lnk}</div></div>')
 
-FLAG = {24: "f-red", 107: "f-orange", 26: "f-blue", 119: "f-purple", 31: "f-teal", 1400: "f-amber", 1395: "f-red", 1402: "f-blue"}
+FLAG = {24: "f-red", 31: "f-orange", 26: "f-blue", 32: "f-purple", 25: "f-pink", 901: "f-teal", 1400: "f-amber", 1395: "f-red", 1402: "f-blue"}
 CARD_TITLE = re.compile(r"^.*?:\s+(?=\S)")
 
 def card_key(m):
@@ -325,7 +325,7 @@ def misses_page(user, role, tab, catf="all"):
     closed = con.execute("SELECT count(*) FROM v1_misses WHERE closed_at >= ? AND COALESCE(kind,'miss')='miss' AND check_no!=23",
                          ((datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),)).fetchone()[0]
     con.close()
-    allmain = [m for no in list(v1.CHECKS) + list(v1.BP_CHECKS) if no != 23 for m in d.counted(no) if m["platform"] in PLAT]
+    allmain = not_done_rows(d)
     for m in allmain: m["category"] = getcat(m)
     back = [m for m in d.rows if m.get("kind") == "cleanup"]
     for m in back: m["category"] = getcat(m)
@@ -338,6 +338,9 @@ def misses_page(user, role, tab, catf="all"):
     if d.health:
         out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault, not a person\'s miss.</b> Silent feeds: '
                    + ", ".join(f'{E(h["label"])} ({E(h["ago"])})' for h in d.health) + '. The list may be incomplete. <a href="/coverage">What we read</a></div></div>')
+    if d.rr and not d.rr["ok"]:
+        out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault in the last check run.</b> {E(d.rr["detail"][:300])}. '
+                   'Misses from a faulty source are kept open, not closed.</div></div>')
     out.append('<div class="grid g4">')
     out.append(stat(len(allmain), "Not done", "counted today, since 1 Dec", "late" if allmain else "ok"))
     out.append(stat(waiting, "Clients waiting", "chats and rooms with no real reply"))
@@ -415,6 +418,17 @@ def misses_page(user, role, tab, catf="all"):
 RES = {"done": ("ok", "Done"), "ok": ("ok", "Fine"), "not_done": ("late", "Not done"), "review": ("warn", "Review"),
        "at_risk": ("warn", "At risk"), "skipped": ("grey", "Skipped")}
 
+def not_done_rows(d=None):
+    """THE Not done number (23 Dec audit APP-03): every counted miss of every live check (V1, 31 and 32, extras, blueprint),
+    once per item (same client counted once), on the five platforms. Home, V1 page, daily report and the menu badge all use it."""
+    d = d or v1_data(); v1 = d.v1
+    nos = [no for no in list(v1.CHECKS) + list(v1.BP_CHECKS) if no != 23]
+    return [m for no in nos for m in d.counted(no) if m["platform"] in PLAT]
+
+def not_done_count():
+    try: return len(not_done_rows())
+    except Exception: return None
+
 def v1_data():
     import v1
     con = db()
@@ -438,7 +452,7 @@ def v1_data():
     return d
 
 PICON = {"whatsapp": "chat", "telegram": "send", "todoist": "check", "upwork": "brief", "crm": "crm", "team": "list", "monitor": "eye"}
-GROUPS = [("Client chats", (5, 10, 11, 13)), ("CRM", (4, 14, 15, 16, 17, 18)), ("Upwork", (19, 22)), ("Todoist", (23, 24, 25, 26))]
+GROUPS = [("Client chats", (5, 10, 11, 13)), ("CRM", (4, 14, 15, 16, 17, 18)), ("Upwork", (19, 22)), ("Todoist", (23, 24, 25, 26, 31, 32))]
 REFRESH = [("WhatsApp", "every 30 min, while the IFA WhatsApp Web tab is open in Chrome"), ("Telegram", "every 5 min"),
            ("Todoist", "every 10 min (full read every 6 h, completed tasks hourly)"), ("Upwork", "every 10 min"),
            ("V1 checks", "every 30 min"), ("AI checks", "off until approved")]
@@ -452,10 +466,13 @@ def v1_page(user, c):
     d = v1_data(); v1 = d.v1
     tabs = [("all", "Checks", "card"), ("map", "By source", "list"), ("cleanup", "Cleanup list", "broom"), ("cats", "Categories", "tag"),
             ("cost", "AI cost test", "coin"), ("settings", "Settings", "gear")]
+    c = {"107": "31", "119": "32"}.get(c, c)                                        # old rule 7 and 19 links
     cur = "all" if c.isdigit() else c
     nav = ('<div class="seg">' + "".join(f'<a class="{"on" if cur == k else ""}" href="/v1?c={k}">{ICON[i]}<span>{E(l)}</span></a>' for k, l, i in tabs) + '</div>')
     faults = "".join(f'<div class="alert">{ICON["alert"]}<b>System fault, not a person\'s miss.</b> {E(h["label"])} feed silent for {E(h["ago"])}.</div>'
                      for h in d.health)
+    if d.rr and not d.rr["ok"]:
+        faults += f'<div class="alert">{ICON["alert"]}<b>System fault in the last check run.</b> {E(d.rr["detail"][:300])}</div>'
     back = f'<a class="crumb" href="/v1">← All checks</a>'
     ALL = {**v1.CHECKS, **{k: (v[0], v[1], v[2]) for k, v in v1.BP_CHECKS.items()}}
     if c.isdigit() and int(c) in ALL:
@@ -495,7 +512,7 @@ def v1_page(user, c):
     elif c == "cost":
         con = db()
         ailog = con.execute("SELECT * FROM v1_ai_log ORDER BY at DESC LIMIT 7").fetchall()
-        mode = (con.execute("SELECT v FROM v1_settings WHERE k='ai_mode'").fetchone() or ["preview"])[0]
+        mode = (con.execute("SELECT v FROM v1_settings WHERE k='ai_mode'").fetchone() or ["off"])[0]
         con.close()
         prev = [m for m in d.rows if m.get("kind") == "ai_preview"]
         lr = "".join(f'<tr><td>{E(r["at"][:16].replace("T", " "))} UTC</td><td>{E(r["mode"])}</td><td class="r">{r["calls"]}</td>'
@@ -550,24 +567,24 @@ def v1_page(user, c):
                 f'<div class="srow"><label for="s_reason">Reason for the change (required)</label><input id="s_reason" type="text" name="reason" required></div><div class="sact"><button class="btn">Save changes</button></div></form></div>'
                 f'<div class="card"><div class="sec-head">{ICON["refresh"]}<h2>Data refresh</h2></div>{ref}</div>')
     else:
-        live = [no for no in v1.CHECKS if no <= 30]
+        live = [no for no in v1.CHECKS if no <= 32]
         total = sum(len(d.counted(no)) for no in live if no != 23)
-        rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 30)
+        nd_all = len(not_done_rows(d))
+        rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 32)
         cleanup = sum(1 for m in d.rows if m.get("kind") == "cleanup")
         def crow(no, cls="row"):
             n = len(d.counted(no))
             return (f'<a class="{cls}" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
                     f'<div><div class="who"><span>{E(v1.CHECKS[no][1])}</span></div><div class="line2">{E(v1.CHECKS[no][0])} · whose miss: {E(v1.CHECKS[no][2])}</div>'
                     f'<div class="line2 small">Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}</div></div>'
-                    f'<div class="side-r">' + ('<span class="chip grey">Switched off</span>' if no == 25 else '')
+                    f'<div class="side-r">' + ''
                     + f'<span class="chip {"late" if n and no != 23 else "info" if n else "grey"}">{n} {"changed in 24 h" if no == 23 else "counted"}</span></div></a>')
         groups = ""
         for g, nos in GROUPS:
             groups += (f'<div class="card"><div class="sec-head"><h2>{E(g)}</h2><span class="pill">{sum(len(d.counted(n)) for n in nos if n != 23 and n < 100)}</span></div>'
                        f'<div class="rows">' + "".join(crow(n) for n in nos if n < 100) + '</div></div>')
-        rules = "".join(crow(n, "row rule") for n in v1.CHECKS if n > 100)
-        newbp = "".join(crow(n, "row bp") for n in v1.CHECKS if 30 < n < 100)
-        newbp_n = sum(len(d.counted(n)) for n in v1.CHECKS if 30 < n < 100)
+        newbp = "".join(crow(n, "row bp") for n in v1.CHECKS if 900 < n < 1000)
+        newbp_n = sum(len(d.counted(n)) for n in v1.CHECKS if 900 < n < 1000)
         def brow(no):
             n = len(d.counted(no)); area, what, rl = v1.BP_CHECKS[no]
             return (f'<a class="row bp" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
@@ -577,16 +594,15 @@ def v1_page(user, c):
         bp_n = sum(len(d.counted(no)) for no in v1.BP_CHECKS)
         bps = "".join(brow(n) for n in v1.BP_CHECKS)
         notlive = "".join(f'<a class="nl" href="/v1?c={no}"><span class="chip grey">{no}</span>{E(v1.NOT_LIVE[no])}</a>' for no in sorted(v1.NOT_LIVE))
-        body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below; each repeats daily", "late" if total else "")
+        body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below (1 to 32); each repeats daily", "late" if total else "")
                 + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
-                + stat(rules_n + bp_n, "Rule and blueprint misses", "rules 7 and 19 and the blueprint checks below")
+                + stat(rules_n + bp_n, "Rule and blueprint misses", "the extra and blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
-                f'<p class="mut small">The 30 V1 checks are counted on their own. Todoist rules 7 and 19 and the Monitoring Blueprint checks are '
-                f'different from the 30 checks: {rules_n + bp_n} more misses, shown below. The home page counts all of them except team and '
-                f'monitor items, which are only here.</p>'
-                + groups + f'<div class="card"><div class="sec-head"><h2>New Monitoring Blueprint checks</h2><span class="pill">{newbp_n}</span>'
-                f'<span class="hint">from the new blueprint (22 Dec), not in the 30 V1 checks</span></div><div class="rows">{newbp}</div></div>'
-                f'<div class="card"><div class="sec-head"><h2>Todoist rules</h2><span class="pill">{rules_n - newbp_n}</span></div><div class="rows">{rules}</div></div>'
+                f'<p class="mut small"><b>Not done: {nd_all}</b>, the one number on the home page, in the menu and in the daily report. '
+                f'It is different from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
+                f'({nd_all - total:+d}); team and monitor items are listed here only.</p>'
+                + groups + f'<div class="card"><div class="sec-head"><h2>Extra checks (old blueprint)</h2><span class="pill">{newbp_n}</span>'
+                f'<span class="hint">not in the V1 list; kept until Anmol decides</span></div><div class="rows">{newbp}</div></div>'
                 f'<div class="card"><div class="sec-head"><h2>Monitoring Blueprint checks</h2><span class="pill">{bp_n}</span>'
                 f'<span class="hint">plain rules on data already read</span></div><div class="rows">{bps}</div></div>'
                 f'<div class="card"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span></div><div class="nlist">{notlive}</div>'
@@ -729,14 +745,14 @@ def board_page(user, pl):
                                    ("ok", "All checks passed", cnt["ok"]), ("done", "Completed", cnt["done"])])
     body = (f'<a class="crumb" href="/sort?tab=todoist">← Todoist projects</a><div class="head"><div><h1>{E(pl["name"])}</h1>'
             f'<p>Todoist project · {E(pl["category"] or "Unsorted")} · every card and every check made on it. A card in the Completed column counts as done; '
-            f'comments are not used: only the card\'s section and who it is assigned to. Checked {E(when[:16].replace("T", " "))} UTC.</p></div>'
+            f'comments are read only for check 25 (a tagged person must answer). Checked {E(when[:16].replace("T", " "))} UTC.</p></div>'
             f'<div class="tools"><a class="btn ghost" href="https://app.todoist.com/app/project/{E(pl["key"])}" target="_blank" rel="noopener">{ICON["ext"]}Open in Todoist</a></div></div>'
             + '<div class="grid g4">' + stat(len(lst), "Cards checked", "open cards and cards in Completed")
             + stat(cnt["late"], "Not done", "at least one check failed", "late" if cnt["late"] else "ok")
             + stat(cnt["ok"], "All checks passed", "on time, owner and date set", "ok") + stat(cnt["done"], "Completed", "in the Completed column") + '</div>'
             f'<div class="tabs" style="margin-bottom:12px">{filt}</div>'
             f'<div class="card">{"".join(rows) or "<div class=empty>No cards checked on this project.</div>"}</div>'
-            '<p class="mut small">Checks on each card: Rule 7 past its due date or deadline · Rule 19 owner and date · 24 date moved after it was due · '
+            '<p class="mut small">Checks on each card: 31 past its due date or deadline · 32 owner and date (not needed in Backlog) · 24 date moved after it was due · '
             '26 In Review over 24 h · 25 tagged person answered. Open a card to see why each check passed or failed.</p>'
             '<script>function bf(s,a){document.querySelectorAll(".card-row").forEach(d=>d.style.display=(s=="all"||d.dataset.s==s)?"":"none");'
             'a.parentNode.querySelectorAll("a").forEach(x=>x.classList.remove("on"));a.classList.add("on")}</script>')
@@ -883,8 +899,8 @@ def v1_report():
     for h in d.health:
         out.append(f"SYSTEM FAULT (not a person's miss): {h['label']} feed silent for {h['ago']}")
     if d.health: out.append("")
-    total = sum(len(d.counted(no)) for no in v1.CHECKS if no != 23)
-    out.append(f"Not done today: {total} (V1 checks and Todoist rules 7 and 19)"); out.append("")
+    total = len(not_done_rows(d))
+    out.append(f"Not done today: {total} (every counted miss, same number as the dashboard)"); out.append("")
     for no, (area, what, whose) in v1.CHECKS.items():
         items = d.counted(no)
         out.append(f"{v1.LABEL(no)}. {clean(what)} [{area}]: {len(items)}")
@@ -917,7 +933,7 @@ def checks_page(user, plat, res, q):
                        f"WHEN 'at_risk' THEN 2 WHEN 'ok' THEN 3 WHEN 'done' THEN 4 ELSE 5 END, platform, place_name LIMIT 2000", args).fetchall()
     total = con.execute(f"SELECT count(*) FROM check_log WHERE {' AND '.join(where)}", args).fetchone()[0]
     get = cat_lookup(con)
-    nd = con.execute("SELECT count(*) FROM misses WHERE closed_at IS NULL AND status='open' AND backlog=0").fetchone()[0]
+    nd = not_done_count()
     con.close()
     tot = {k: sum(s.get(k, 0) for s in summ.values()) for k in ("done", "ok", "not_done", "review", "at_risk", "skipped")}
     out = ['<div class="head"><div><h1>Checks</h1><p>Every check the system ran on its last run '
@@ -961,7 +977,7 @@ def coverage_page(user, role, tab):
     s = coverage.summary()
     con2 = db()
     catmap = {(x[0], x[1]): (x[2], x[3], x[4], x[5]) for x in con2.execute("SELECT platform, key, category, project, cat_reason, cat_by FROM places")}
-    nd = con2.execute("SELECT count(*) FROM misses WHERE closed_at IS NULL AND status='open' AND backlog=0").fetchone()[0]
+    nd = not_done_count()
     con2.close()
     t, rows = s["tot"], s["rows"]
     out = ['<div class="head"><div><h1>What we read</h1><p>Every platform, group, chat and project the system reads, its category and its health. '

@@ -103,7 +103,8 @@ def run(con, c, M, out, counted, names):
     for it in items.values():
         if it["checked"] or it["is_deleted"] or not it["responsible_uid"] or (it["due_date"] or "")[:10] != today: continue
         per.setdefault(who(it["responsible_uid"]), []).append(it)
-    cap = int(float(S.get("max_cards_today") or 8))
+    try: cap = int(float(S.get("max_cards_today") or 8))
+    except ValueError: cap = 8                                  # a typo in the setting must not stop every check
     for person, its in per.items():
         if len(its) <= cap: continue
         add(401, "todoist", "All checked boards", (person, today), f"{person} has {len(its)} cards due today (limit {cap})",

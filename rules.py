@@ -9,15 +9,20 @@ AGENT_DB = os.environ.get("UPWORK_AGENT_DB", "/opt/upwork-agent/data/agent.db")
 REPLY_HOURS = {"client": 24, "hiring": 24, "unsorted": 24}     # reply within (checklist: 24 h clients, 1 working day hiring)
 AT_RISK_HOURS = 18                                            # checklist: client message 18 to 24 h old with no reply
 TEMPLATE = re.compile(r"\b(template|blueprint|demo|test)\b", re.I)
-# a last message like this may not need a reply: shown for review, never as a miss
-ACK = re.compile(r"^\W*(ok(ay)?|k|sure|thanks?( you)?( so much| very much)?|thank u|ty|great|perfect|noted|got it|cool|fine|alright|"
-                 r"no problem|np|welcome|you'?re welcome|done|👍|🙏|👌|🙂|😊|❤️|haha)\b[\W\w]{0,60}$", re.I)
-# a closing or thank-you message that asks nothing: shown for review, not as a miss
-CLOSING = re.compile(r"thank|thx|\bty\b|pleasure|no worries|no problem|appreciate|understandable|noted|will do|sounds good|"
-                     r"got it|\bok(ay)?\b|\byeah\b|\byes\b|great|perfect|👍|🙏|👌", re.I)
+# 23 Dec audit (core-02, core-03): a client message needs no reply only when the WHOLE message is an acknowledgement
+# (a few thank-you / ok words) or has no letters at all (emoji, sticker). Anything else, even with "thanks" in it, needs a reply.
+ACK_WORDS = set("""ok okay k kk sure thanks thank thankyou thx ty you u a lot so much very great perfect noted got it cool fine alright
+no worries problem np welcome youre you're done awesome nice good super haha hahaha lol will do sounds appreciate appreciated
+understood yes yeah yep ya much again bro sir dear man all the best wonderful amazing excellent guys it's its been pleasure
+working with take care cheers luck have nice day weekend see soon talk later happy new year merry christmas wishes""".split())
+ACK = re.compile(r"^\W*(ok(ay)?|sure|thanks?|thank you|noted|got it|great|perfect|cool|👍|🙏|👌)\W*$", re.I)   # kept for old callers
 def no_reply_needed(text):
     t = (text or "").strip()
-    return "?" not in t and (bool(ACK.match(t)) or (bool(CLOSING.search(t)) and len(t) < 300))
+    if not re.search(r"[^\W_]", t, re.UNICODE) or re.fullmatch(r"\[(sticker|reaction|gif)\]", t, re.I):
+        return True                                          # emoji only, sticker, reaction
+    if "?" in t: return False
+    words = re.findall(r"[a-z']+", t.lower())
+    return 0 < len(words) <= 12 and all(w in ACK_WORDS for w in words)
 SEED_TEAM = ["Anmol Pathak", "Chirag Pandya", "Ajinkya Dhumal", "Temi", "mohanapriyabal", "Mohanapriya",
              "Sambhavi", "Pradeep Dey", "Insight Fusion Analytics", "IFA (this phone)", "Anmol P.", "Chirag P."]
 PRIORITY = {4: "Critical", 3: "High", 2: "Medium", 1: "Low"}    # Todoist API: 4 = P1
@@ -40,10 +45,18 @@ def team_names(con):
         names = SEED_TEAM
     return [n.lower() for n in names]
 
+_TEAM_RX = {}
 def is_team(author, names, from_me=False, is_bot=False):
+    """Team = sent from our phone, marked team by the WhatsApp extension (is_bot carries who='team'), or a team name as WHOLE words
+    in the author (23 Dec audit aicats-10: 'Temi' must not match 'Artemis')."""
     if from_me or is_bot: return True
     a = (author or "").lower()
-    return bool(a) and any(n in a for n in names)
+    if not a: return False
+    key = tuple(names)
+    rx = _TEAM_RX.get(key)
+    if rx is None:
+        rx = _TEAM_RX[key] = re.compile(r"(?<![a-z0-9])(" + "|".join(re.escape(n) for n in sorted(set(names), key=len, reverse=True) if n) + r")(?![a-z0-9])") if names else None
+    return bool(rx and rx.search(a))
 
 def place_kinds(con):
     return {(r[0], r[1]): (r[2] or r[3], r[4]) for r in con.execute("SELECT platform, key, kind, auto_kind, name FROM places")}

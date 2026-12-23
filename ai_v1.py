@@ -110,8 +110,8 @@ def gather(con, c, since):
     return out
 
 def run_ai(con, c):
-    mode = (c.S.get("ai_mode") or "preview").lower()
-    if mode == "off" or not KEY: return "off"
+    mode = (c.S.get("ai_mode") or "off").lower()                 # 23 Dec audit (aicats-02): off until Anmol approves the cost
+    if mode not in ("preview", "on") or not KEY: return "off"
     last = con.execute("SELECT v FROM state WHERE k='ai_v1_last'").fetchone()
     if last and time.time() - float(last[0]) < 20 * 3600: return "not due"            # once a day
     since = (c.now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -160,7 +160,8 @@ def run_ai(con, c):
 def judge(con, c, M, out):
     """Every stored item: closed once a matching card exists (added after the message, or named by the AI); a miss after 24 h
     with no card, again every day (rule 6). Complaints need a card assigned to Anmol. Promised dates: a miss once the date passes."""
-    mode = (c.S.get("ai_mode") or "preview").lower()
+    mode = (c.S.get("ai_mode") or "off").lower()
+    if mode not in ("preview", "on"): return                       # off: no AI row of any kind
     founder = (c.S.get("role_founder") or "Anmol").lower()
     for r in con.execute("SELECT * FROM v1_ai_items WHERE closed_at IS NULL").fetchall():
         r = dict(r); qt = t(r["quote_time"])
