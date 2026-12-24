@@ -868,29 +868,70 @@ def team_text(only=None):
 def team_page(user):
     today, people, misses = team_data()
     order = sorted(people.items(), key=lambda kv: (-len(kv[1]["overdue"]), kv[0]))
-    cards = ""
-    for who, p in order:
-        def lst(items, cls):
-            return "".join(f'<div class="row"><div class="av pl">{ICON["check"]}</div><div><div class="who"><span>{E(t)}</span></div>'
-                           f'<div class="line2">{E(pr)}' + (f' · due {E(due)}' if due else "") + '</div></div>'
-                           f'<div class="side-r"><span class="chip {cls}">{"Overdue" if cls == "late" else "Today" if cls == "warn" else "Later"}</span>'
-                           f'<a class="iconlink" href="https://app.todoist.com/app/task/{E(i)}" target="_blank" rel="noopener" title="Open in Todoist">{ICON["ext"]}</a></div></div>'
-                           for t, pr, due, i in items)
-        projs = ", ".join(f"{E(k)} ({v})" for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:8])
-        cards += (f'<details class="card plat"><summary class="sec-head">{ICON["list"]}<h2>{E(who)}</h2>'
-                  f'<span class="chips-r"><span class="chip late">{len(p["overdue"])} overdue</span><span class="chip warn">{len(p["today"])} due today</span>'
-                  f'<span class="chip grey">{len(p["later"]) + len(p["nodate"])} later</span><span class="chip info">{misses.get(who, 0)} misses open</span></span>'
-                  f'<span class="caret"></span></summary><p class="mut small pad">Working on: {projs or "nothing assigned"}. '
-                  f'<a href="/team.txt?p={urllib.parse.quote(who)}">Text summary to send</a></p>'
-                  f'<div class="rows">{lst(p["overdue"], "late")}{lst(p["today"], "warn")}</div></details>')
+    td = datetime.strptime(today, "%Y-%m-%d").date()
+    def initials(n):
+        w = [x for x in re.sub(r"\(.*?\)", "", n).split() if x[:1].isalpha()]
+        return ((w[0][0] + (w[1][0] if len(w) > 1 else "")) if w else "?").upper()
+    def late(due):
+        try: d_ = (td - datetime.strptime(due, "%Y-%m-%d").date()).days
+        except Exception: return ""
+        return f"{d_} day{'s' if d_ != 1 else ''} late" if d_ > 0 else "today" if d_ == 0 else f"in {-d_} day{'s' if d_ != -1 else ''}"
+    def fmt(due):
+        try: return datetime.strptime(due, "%Y-%m-%d").strftime("%d %b")
+        except Exception: return "No date"
     tot = lambda k: sum(len(p[k]) for p in people.values())
-    body = (f'<div class="head"><div><h1>Team today</h1><p>Each person\'s Todoist cards, by who they are assigned to: overdue first, then due today '
-            f'(the two common views agreed on 22 Dec). Cards in a Completed column are left out. {E(today)}.</p></div>'
-            f'<div class="tools"><a class="btn ghost" href="/team.txt">{ICON["file"]}Daily summary (text)</a></div></div>'
-            + '<div class="grid g3">' + stat(len(people), "People with open cards", "from Todoist assignees")
-            + stat(tot("overdue"), "Overdue cards", "highest priority", "late" if tot("overdue") else "ok")
-            + stat(tot("today"), "Due today", "next priority") + '</div>' + cards)
-    return page("Team today", body, user, "team")
+    tmis = sum(misses.get(w, 0) for w in people)
+    mx = max([len(p["overdue"]) + len(p["today"]) + len(p["later"]) + len(p["nodate"]) for p in people.values()] or [1])
+    body = [f'<div class="head"><div><h1>Team today</h1><p>Each person\'s open Todoist cards, by who they are assigned to: overdue first, then due today '
+            f'(the two views agreed on 22 Dec). Cards in a Completed column are left out. {E(datetime.strptime(today, "%Y-%m-%d").strftime("%d %b %Y"))}.</p></div>'
+            f'<div class="tools"><a class="btn ghost" href="/team.txt">{ICON["file"]}Daily summary (text)</a></div></div>']
+    body.append('<div class="grid g4">' + stat(len(people), "People with open cards", "from Todoist assignees")
+                + stat(tot("overdue"), "Overdue cards", "highest priority", "late" if tot("overdue") else "ok")
+                + stat(tot("today"), "Due today", "next priority")
+                + stat(tmis, "Misses open", "on the Not done page, by whose miss", href="/") + '</div>')
+    # workload overview
+    body.append(f'<div class="card tm-card"><div class="sec-head">{ICON["list"]}<h2>Workload</h2><span class="pill">{len(people)} people</span>'
+                '<span class="tm-legend"><i class="l"></i>Overdue<i class="t"></i>Due today<i class="g"></i>Later or no date</span></div>'
+                '<div class="tbl-wrap"><table class="tm-tbl"><thead><tr><th>Person</th><th style="width:30%">Open cards</th><th class="r">Overdue</th>'
+                '<th class="r">Due today</th><th class="r">Later</th><th class="r">Misses open</th><th class="hide-sm">Most cards in</th><th></th></tr></thead><tbody>')
+    for i, (who, p) in enumerate(order):
+        o, t_, l_ = len(p["overdue"]), len(p["today"]), len(p["later"]) + len(p["nodate"])
+        allc = o + t_ + l_
+        w = lambda n: f"{100 * n / mx:.1f}%"
+        top = sorted(p["projects"].items(), key=lambda x: -x[1])[:2]
+        body.append(f'<tr><td><a class="tm-who" href="#p{i}" onclick="tmo({i})"><span class="tm-av">{E(initials(who))}</span><span>{E(who)}</span></a></td>'
+                    f'<td><div class="tm-bar" title="{o} overdue, {t_} due today, {l_} later"><span class="l" style="width:{w(o)}"></span>'
+                    f'<span class="t" style="width:{w(t_)}"></span><span class="g" style="width:{w(l_)}"></span></div><div class="tm-bar-n">{allc} open</div></td>'
+                    f'<td class="r num"><b class="{"tm-red" if o else "mut"}">{o}</b></td><td class="r num"><b class="{"tm-amber" if t_ else "mut"}">{t_}</b></td>'
+                    f'<td class="r num mut">{l_}</td><td class="r num"><span class="chip info">{misses.get(who, 0)}</span></td>'
+                    f'<td class="hide-sm"><div class="tm-top">' + "".join(f'<span class="cv-tag" title="{E(k or "No project")}">{E(k or "No project")} <b>{v}</b></span>' for k, v in top) + '</div></td>'
+                    f'<td class="r"><a class="btn sm ghost" href="/team.txt?p={urllib.parse.quote(who)}">Text</a></td></tr>')
+    body.append('</tbody></table></div></div>')
+    # one section per person
+    def table(items, cls):
+        if not items: return ""
+        rows_ = "".join(f'<tr><td><div class="tm-task">{E(t)}</div></td><td class="small mut">{E(pr or "No project")}</td>'
+                        f'<td class="nowrap">{E(fmt(due))}</td><td class="nowrap"><span class="chip {cls}">{E(late(due) or "No date")}</span></td>'
+                        f'<td class="r"><a class="iconlink" href="https://app.todoist.com/app/task/{E(i_)}" target="_blank" rel="noopener" title="Open in Todoist">{ICON["ext"]}</a></td></tr>'
+                        for t, pr, due, i_ in items)
+        return (f'<table class="tm-list"><thead><tr><th>Card</th><th>Project</th><th>Due</th><th></th><th></th></tr></thead><tbody>{rows_}</tbody></table>')
+    for i, (who, p) in enumerate(order):
+        o, t_, l_ = len(p["overdue"]), len(p["today"]), len(p["later"]) + len(p["nodate"])
+        projs = "".join(f'<span class="cv-tag">{E(k or "No project")} <b>{v}</b></span>' for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:10])
+        later = p["later"] + p["nodate"]
+        body.append(f'<details class="card tm-person" id="p{i}"><summary class="tm-head"><span class="tm-av big">{E(initials(who))}</span>'
+                    f'<div class="tm-head-name"><b>{E(who)}</b><span class="mut small">{o + t_ + l_} open cards · {misses.get(who, 0)} misses open</span></div>'
+                    f'<span class="tm-pills"><span class="chip late">{o} overdue</span><span class="chip warn">{t_} due today</span><span class="chip grey">{l_} later</span></span>'
+                    f'<span class="caret"></span></summary><div class="tm-body">'
+                    f'<div class="tm-projs"><span class="mut small">Working on</span>{projs or "<span class=mut>nothing assigned</span>"}'
+                    f'<a class="tm-txt" href="/team.txt?p={urllib.parse.quote(who)}">{ICON["file"]}Text summary to send</a></div>'
+                    + (f'<div class="tm-sec"><h3><i class="tm-dot l"></i>Overdue <span>{o}</span></h3>{table(p["overdue"], "late")}</div>' if o else "")
+                    + (f'<div class="tm-sec"><h3><i class="tm-dot t"></i>Due today <span>{t_}</span></h3>{table(p["today"], "warn")}</div>' if t_ else "")
+                    + (f'<details class="tm-sec tm-later"><summary><h3><i class="tm-dot g"></i>Later or no date <span>{l_}</span></h3></summary>{table(later, "grey")}</details>' if l_ else "")
+                    + ('<div class="empty">Nothing overdue or due today.</div>' if not o and not t_ else "")
+                    + '</div></details>')
+    body.append("<script>function tmo(i){const d=document.getElementById('p'+i);if(d)d.open=true}</script>")
+    return page("Team today", "".join(body), user, "team")
 
 def v1_report():
     d = v1_data(); v1 = d.v1
