@@ -628,7 +628,7 @@ form.inl input[name="name"] { border: 1px solid #d9dbe1; border-radius: 8px; pad
 .cv-bar input[type=search] { padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; background: #fff; flex: 1; }
 .cv-bar input[type=search]:focus { outline: none; border-color: #c9bdfb; box-shadow: 0 0 0 3px var(--brand-soft); }
 .cv-grp-in { display: flex; align-items: center; gap: 4px; }
-.cv-tbl td:nth-child(2), .cv-tbl td:nth-child(4), .cv-tbl td:nth-child(5), .cv-tbl td:nth-child(6) { white-space: nowrap; }
+.cv-places .cv-tbl td:nth-child(2), .cv-places .cv-tbl td:nth-child(4), .cv-places .cv-tbl td:nth-child(5), .cv-places .cv-tbl td:nth-child(6) { white-space: nowrap; }
 
 /* ---------- Team today ---------- */
 .tm-card { margin: 18px 0; }
@@ -778,3 +778,34 @@ details.nd-plat details.plc > summary.plc-head { padding: 11px 20px 11px 30px; }
 details.nd-plat details.plc > summary.plc-head .mini { background: #f2f2f7; color: var(--ink); }
 details.nd-plat details.plc[open] > summary.plc-head { background: var(--brand-soft); }
 details.nd-plat details.plc .muted-r { max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- Why is this not done? ---------- */
+.btn.why { color: var(--brand2); border-color: #d9d0fb; }
+.wy-top { padding: 18px 22px; margin: 18px 0; }
+.wy-top-in { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.wy-title { font-size: 17px; font-weight: 650; margin-bottom: 4px; }
+.wy-steps { padding: 6px 22px; margin-bottom: 18px; }
+.wy-step { display: grid; grid-template-columns: 34px 1fr; gap: 14px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+.wy-step:last-child { border-bottom: 0; }
+.wy-n { width: 28px; height: 28px; border-radius: 50%; background: var(--brand-soft); color: var(--brand2); font-weight: 700; font-size: 13px;
+  display: flex; align-items: center; justify-content: center; }
+.wy-b h3 { margin: 3px 0 10px; font-size: 14.5px; }
+.wy-kv { display: grid; grid-template-columns: 230px 1fr; gap: 7px 16px; margin: 0; font-size: 13.5px; }
+.wy-kv dt { color: var(--mut); font-weight: 500; }
+.wy-kv dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 800px) { .wy-kv { grid-template-columns: 1fr; } .wy-kv dt { margin-top: 6px; } }
+.dv-form select { min-width: 140px; max-width: 260px; }
+.dv-form input[type=search] { flex: 1; min-width: 200px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+.dv-tbl td { vertical-align: top; }
+.ck-list { display: flex; flex-direction: column; }
+.ck-list > a.row, .ck-list > .ck-h { display: grid !important; grid-template-columns: 72px minmax(0, 46%) minmax(0, 1fr) 150px 24px; gap: 12px; align-items: center;
+  padding: 11px 14px !important; border-bottom: 1px solid var(--line); color: var(--ink); text-decoration: none; }
+.ck-list > a.row:last-child { border-bottom: 0; }
+.ck-list > a.row:hover { background: #fafafd; text-decoration: none; }
+.ck-list > .ck-h { font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--mut); background: #fafbfc; padding: 9px 14px !important; }
+.ck-list > a.row .who { font-weight: 600; } .ck-list > a.row[data-n="0"] .who { color: #4b4f63; font-weight: 500; }
+.ck-list > a.row .line2 { font-size: 12.5px; color: var(--mut); margin-top: 2px; }
+.ck-list > a.row .ck-read { margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ck-cnt { text-align: right; }
+@media (max-width: 760px) { .ck-list > a.row, .ck-list > .ck-h { grid-template-columns: 60px 1fr 110px 16px; } }
+.ck-list > a.row[data-n="0"] .ck-no { background: #f2f2f7; color: var(--mut); }

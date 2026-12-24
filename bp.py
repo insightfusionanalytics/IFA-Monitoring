@@ -61,8 +61,13 @@ def run(con, c, M, out, counted, names):
     crm = c.boards.get("CRM Workflow")
 
     def add(no, plat, place, key, title, detail, owner_role=None, owner=None, since=None, link_=None, evidence="", kind="miss"):
-        out.append(M(BP + no, plat, place, key, title, detail, owner or role.get(owner_role or CHECKS[no][2]) or c.default_owner,
-                     since or MONITOR_START + "T00:00:00Z", link_, evidence, kind))
+        if owner:
+            o = owner if getattr(owner, "why", None) else v1.Own(owner, "Named by the source (the card's assignee or the person who did it)")
+        else:
+            rk = owner_role or CHECKS[no][2]
+            o = (v1.Own(role[rk], f"Role “{rk}” in the V1 settings is {role[rk]}") if role.get(rk) else
+                 v1.Own(v1.NO_OWNER, "The source names no one, so no one is named"))
+        out.append(M(BP + no, plat, place, key, title, detail, o, since or MONITOR_START + "T00:00:00Z", link_, evidence, kind))
     # events (ticks, deletions, date moves) are judged from switch-on; earlier ones are history, not misses
     since_on = (datetime.fromisoformat(c.switch_on).replace(tzinfo=IST)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -86,7 +91,7 @@ def run(con, c, M, out, counted, names):
         add(no, "todoist", pname.get(it["project_id"], ""), (it["id"], it["section_id"]),
             f"{'Waiting for input'} for {int(hrs(c.now, since) // 24)} days: {it['content']}",
             f"In “{sections.get(it['section_id'])}” since {fmt(since)} IST" + ("" if exact else " (at least)"),
-            owner=who(it["responsible_uid"]) if it["responsible_uid"] else None, since=iso(since), link_=link(it["id"]),
+            owner=v1.Own(who(it["responsible_uid"]), "Assignee of the Todoist card") if it["responsible_uid"] else None, since=iso(since), link_=link(it["id"]),
             kind="cleanup" if old else "miss")
     counted[BP + 402] = (n402, f"{n402} open cards in a Waiting for input section")
     # 395: open card deleted with no tick
@@ -96,7 +101,7 @@ def run(con, c, M, out, counted, names):
         if (a["item_id"], a["event_date"][:16]) in completed_at or any(d["item_id"] == a["item_id"] for d in done): continue
         when = t(a["event_date"])
         add(395, "todoist", pname.get(a["project_id"], ""), (a["id"],), f"Card deleted before it was done: {x.get('content') or '?'}",
-            f"Deleted by {who(a['initiator'])} on {fmt(when)} IST with no tick", owner=who(a["initiator"]), since=iso(when))
+            f"Deleted by {who(a['initiator'])} on {fmt(when)} IST with no tick", owner=v1.Own(who(a["initiator"]), "Deleted the card (Todoist activity log)"), since=iso(when))
     counted[BP + 395] = (len(dels), f"{len(dels)} cards deleted since switch-on on the checked boards")
     # 401: too many cards due today for one person
     today = c.today; per = {}
@@ -116,7 +121,7 @@ def run(con, c, M, out, counted, names):
         if it["due_date"][:10] <= it["deadline"][:10]: continue
         add(400, "todoist", pname.get(it["project_id"], ""), (it["id"], it["due_date"], it["deadline"]),
             f"Due {it['due_date'][:10]}, after its deadline {it['deadline'][:10]}: {it['content']}", "The card is dated after the client's deadline",
-            owner=who(it["responsible_uid"]) if it["responsible_uid"] else None, since=it["deadline"][:10] + "T00:00:00+05:30", link_=link(it["id"]))
+            owner=v1.Own(who(it["responsible_uid"]), "Assignee of the Todoist card") if it["responsible_uid"] else None, since=it["deadline"][:10] + "T00:00:00+05:30", link_=link(it["id"]))
     counted[BP + 400] = (len(both), f"{len(both)} open cards with both a due date and a deadline")
     # 346: active client in the CRM with no project board
     active = [r for r in c.cards if r["stage"] == "active"]

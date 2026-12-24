@@ -103,3 +103,28 @@ def test_first_name_alone_is_not_a_crm_card():
 
 def test_ai_off_by_default():
     assert v1.SETTINGS["ai_mode"][0] == "off"
+
+def test_no_default_owner_24_dec():
+    """24 Dec meeting: a name only when the source names one; otherwise 'Needs an owner', with the reason."""
+    c = v1.Ctx(); c.wa_names = {}
+    c.card_by_key = {"arlo": {"content": "(Arlo) Crypto bot build", "owner": None, "section": "Active — Delivery"}}
+    o = v1.owner_of(c, "IFA - Client - Bot Build - Arlo - Crypto")
+    assert o == "Needs an owner" and "no assignee" in o.why and "Arlo" in o.why
+    c.card_by_key["arlo"]["owner"] = "Rhea Doer"
+    o = v1.owner_of(c, "IFA - Client - Bot Build - Arlo - Crypto")
+    assert o == "Rhea Doer" and "Assignee of the client's CRM card" in o.why
+    o = v1.owner_of(c, "IFA - Client - Other Job - Zed - Stock")
+    assert o == "Needs an owner" and "No CRM card matches" in o.why
+    m = v1.M(10, "whatsapp", "X", ("z",), "t", "d", o, "2026-12-18T10:00:00Z")
+    assert m["owner"] == "Needs an owner" and m["owner_why"] and type(m["owner"]) is str
+
+def test_every_miss_has_an_owner_reason():
+    """Every counted miss of the end-to-end run says why it has that owner (the Why page shows it)."""
+    rows = con.execute("SELECT check_no, owner, owner_why FROM v1_misses WHERE closed_at IS NULL").fetchall()
+    assert rows and all(r[2] for r in rows), [r for r in rows if not r[2]][:3]
+
+def test_every_miss_has_a_developer_line():
+    """24 Dec meeting: the developer checks list has one line for each miss, tied to it by id."""
+    ids = {r[0] for r in con.execute("SELECT id FROM v1_misses WHERE closed_at IS NULL AND check_no!=23 AND COALESCE(kind,'miss') IN ('miss','cleanup')")}
+    lines = {r[0] for r in con.execute("SELECT miss_id FROM v1_place_log WHERE miss_id IS NOT NULL")}
+    assert ids and ids <= lines, ids - lines

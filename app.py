@@ -251,6 +251,13 @@ def v1_category(con):
         return cat.get((m["platform"], (m["place"] or "").strip()), "Unsorted")
     return get
 
+import threading
+REQ = threading.local()
+
+def why_btn(m):
+    if getattr(REQ, "role", None) != "admin" or not m.get("id"): return ""
+    return f'<a class="btn sm ghost why" href="/why?id={urllib.parse.quote(m["id"])}" title="Which check, what it read, how it decided, why this owner">Why?</a>'
+
 def v1_item(m, show_open=True):
     since = coverage._t(m["since"])
     when = since.astimezone(IST).strftime("%d %b, %H:%M") if since else ""
@@ -263,7 +270,7 @@ def v1_item(m, show_open=True):
             f'<div class="line2"><a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a> · whose miss: <b>{E(m["owner"] or "")}</b></div>'
             f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
             f'<div class="side-r"><span class="chip cno">{E(("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"]))}</span>'
-            f'<span class="chip grey">{E(age_text(since))}</span>{lnk}</div></div>')
+            f'<span class="chip grey">{E(age_text(since))}</span>{lnk}{why_btn(m)}</div></div>')
 
 FLAG = {24: "f-red", 31: "f-orange", 26: "f-blue", 32: "f-purple", 25: "f-pink", 901: "f-teal", 1400: "f-amber", 1395: "f-red", 1402: "f-blue"}
 CARD_TITLE = re.compile(r"^.*?:\s+(?=\S)")
@@ -352,7 +359,7 @@ def misses_page(user, role, tab, catf="all"):
     order = list(categorize.CATEGORIES) + [c for c in sorted({m["category"] for m in allmain}) if c not in categorize.CATEGORIES]
     cats = [("all", f"All categories ({len(allmain)})")] + [(c, f"{c} ({sum(m['category'] == c for m in allmain)})") for c in order
                                                             if any(m["category"] == c for m in allmain)]
-    sp = lambda v: re.sub(r"^(.*) \((\d+)\)$", lambda mm: f'{E(mm.group(1))}<span>{mm.group(2)}</span>', v)
+    sp = lambda v: E(v)              # the count stays in brackets in the link text: Anmol's test pack reads "WhatsApp (8)"
     out.append('<div class="card nd-filters"><div class="nd-frow"><span class="nd-flab">Platform</span><div class="cv-seg">' +
                "".join(f'<a class="{"on" if k == tab else ""}" href="/?tab={k}{qc}">{sp(v)}</a>' for k, v in ptabs) + '</div></div>'
                '<div class="nd-frow"><span class="nd-flab">Category</span><div class="cv-seg">' +
@@ -581,21 +588,21 @@ def v1_page(user, c):
         nd_all = len(not_done_rows(d))
         rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 32)
         cleanup = sum(1 for m in d.rows if m.get("kind") == "cleanup")
-        def trow(no, what, area, whose):
+        def trow(no, what, area, whose, v1row=True):
             n = len(d.counted(no))
             ch = d.checked.get(no, (0, "not run yet"))[1]
             cls = "late" if n and no != 23 else "info" if n else "grey"
             lab = f'{n} {"changed in 24 h" if no == 23 else "counted"}'
-            return (f'<tr class="ck-row{" zero" if not n else ""}" data-n="{n}" onclick="location.href=\'/v1?c={no}\'">'
-                    f'<td><span class="ck-no">{E(v1.LABEL(no))}</span></td>'
-                    f'<td><a class="cv-name" href="/v1?c={no}">{E(clean(what))}</a><div class="cv-sub">{E(area)} · whose miss: {E(whose)}</div></td>'
-                    f'<td class="hide-sm"><div class="ck-read" title="{E(ch)}">{E(ch)}</div></td>'
-                    f'<td class="r"><span class="chip {cls}">{E(lab)}</span></td><td class="r ck-go">›</td></tr>')
+            return (f'<a class="{"row" if v1row else "row x"}" href="/v1?c={no}" data-n="{n}">'
+                    f'<span class="ck-no">{E(v1.LABEL(no))}</span>'
+                    f'<div class="ck-what"><div class="who"><span>{E(clean(what))}</span></div><div class="line2">{E(area)} · whose miss: {E(whose)}</div></div>'
+                    f'<div class="line2 small ck-read hide-sm" title="{E(ch)}">{E(ch)}</div>'
+                    f'<span class="ck-cnt"><span class="chip {cls}">{E(lab)}</span></span><span class="ck-go">›</span></a>')
         def tcard(gid, title, hint, rows_, n, total_checks, hit):
-            return (f'<details class="card ck-card" id="{gid}"><summary class="sec-head"><span class="ck-caret"></span><h2>{E(title)}</h2><span class="pill">{n}</span>'
+            return (f'<details class="card ck-card" id="{gid}"{" open" if gid == "g0" else ""}><summary class="sec-head"><span class="ck-caret"></span><h2>{E(title)}</h2><span class="pill">{n}</span>'
                     f'<span class="hint">{E(hint)}</span><span class="ck-meta">{hit} of {total_checks} checks with misses</span></summary>'
-                    '<div class="tbl-wrap"><table class="cv-tbl ck-tbl"><thead><tr><th style="width:72px">Check</th><th style="width:46%">What it looks for</th>'
-                    f'<th class="hide-sm">What it read today</th><th class="r" style="width:150px">Today</th><th style="width:28px"></th></tr></thead><tbody>{rows_}</tbody></table></div></details>')
+                    '<div class="ck-list"><div class="ck-h"><span>Check</span><span>What it looks for</span><span class="hide-sm">What it read today</span>'
+                    f'<span class="ck-cnt">Today</span><span></span></div>{rows_}</div></details>')
         sections, tiles = [], []
         for gi, (g, nos) in enumerate(GROUPS):
             nos = [x for x in nos if x < 100]
@@ -606,11 +613,11 @@ def v1_page(user, c):
         ext = [x for x in v1.CHECKS if 900 < x < 1000]
         newbp_n = sum(len(d.counted(x)) for x in ext)
         sections.append(tcard("gx", "Extra checks (old blueprint)", "not in the V1 list; kept until Anmol decides",
-                              "".join(trow(x, v1.CHECKS[x][1], v1.CHECKS[x][0], v1.CHECKS[x][2]) for x in ext), newbp_n, len(ext), sum(1 for x in ext if d.counted(x))))
+                              "".join(trow(x, v1.CHECKS[x][1], v1.CHECKS[x][0], v1.CHECKS[x][2], False) for x in ext), newbp_n, len(ext), sum(1 for x in ext if d.counted(x))))
         tiles.append(("gx", "Extra checks", newbp_n, len(ext)))
         bp_n = sum(len(d.counted(x)) for x in v1.BP_CHECKS)
         sections.append(tcard("gb", "Monitoring Blueprint checks", "plain rules on data already read",
-                              "".join(trow(x, v1.BP_CHECKS[x][1], v1.BP_CHECKS[x][0], ROLE_NAME.get(v1.BP_CHECKS[x][2], v1.BP_CHECKS[x][2])) for x in v1.BP_CHECKS),
+                              "".join(trow(x, v1.BP_CHECKS[x][1], v1.BP_CHECKS[x][0], ROLE_NAME.get(v1.BP_CHECKS[x][2], v1.BP_CHECKS[x][2]), False) for x in v1.BP_CHECKS),
                               bp_n, len(v1.BP_CHECKS), sum(1 for x in v1.BP_CHECKS if d.counted(x))))
         tiles.append(("gb", "Blueprint", bp_n, len(v1.BP_CHECKS)))
         notlive = "".join(f'<a class="ck-nl" href="/v1?c={no}"><span class="ck-no grey">{no}</span><span>{E(v1.NOT_LIVE[no])}</span></a>' for no in sorted(v1.NOT_LIVE))
@@ -620,7 +627,7 @@ def v1_page(user, c):
                 + stat(rules_n + bp_n, "Rule and blueprint misses", "the extra and blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
                 f'<div class="ck-info">{ICON["alert"]}<div><b>Not done: {nd_all}</b> is the one number on the home page, in the menu and in the daily report. '
-                f'It differs from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
+                f'It is different from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
                 f'({nd_all - total:+d}); team and monitor items are listed here only.</div></div>'
                 '<div class="ck-tiles">' + "".join(
                     f'<a class="ck-tile" href="#{gid}" onclick="cko(\'{gid}\')"><span class="ck-tile-t">{E(t)}</span>'
@@ -634,9 +641,9 @@ def v1_page(user, c):
                   f'<span class="hint">on the V1 list, not switched on yet</span></summary><div class="ck-nls">{notlive}</div>'
                 + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</details>'
                 + "<script>let ckm='all';function ckapply(){const q=(document.getElementById('ckq').value||'').trim().toLowerCase();"
-                  "document.querySelectorAll('.ck-row').forEach(r=>{const n=+r.dataset.n;const okm=ckm=='all'||(ckm=='hit'?n>0:n==0);"
+                  "document.querySelectorAll('.ck-list a.row').forEach(r=>{const n=+r.dataset.n;const okm=ckm=='all'||(ckm=='hit'?n>0:n==0);"
                   "r.style.display=(okm&&(!q||r.textContent.toLowerCase().includes(q)))?'':'none'});"
-                  "document.querySelectorAll('.ck-card').forEach(c=>{const rs=c.querySelectorAll('.ck-row');if(!rs.length)return;"
+                  "document.querySelectorAll('.ck-card').forEach(c=>{const rs=c.querySelectorAll('.ck-list a.row');if(!rs.length)return;"
                   "const any=[...rs].some(r=>r.style.display!=='none');c.style.display=any?'':'none';if((q||ckm!='all')&&any)c.open=true})}"
                   "function cko(id){const d=document.getElementById(id);if(d)d.open=true}"
                   "function cka(o){document.querySelectorAll('details.ck-card').forEach(d=>d.open=o)}"
@@ -873,6 +880,133 @@ def group_page(user, p, k, name):
                + ("".join(v1_item(m) for m in bmiss) or '<div class="empty">Nothing open on the board.</div>') + '</div></div>' if board else ""))
     return page(pl["name"], body, user, "sort")
 
+def why_page(user, mid):
+    """24 Dec meeting: for every not-done item, the full trail. Which check, what it read, why it decided "not done", why that owner,
+    and every other check run on the same place. Admins only."""
+    import v1
+    con = db()
+    m = con.execute("SELECT * FROM v1_misses WHERE id=?", (mid,)).fetchone()
+    if not m:
+        con.close(); return page("Not found", '<p>This item is not in the list any more (it was closed or the id is wrong).</p>', user)
+    m = dict(m)
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    area, rule, whose_rule = (ALL.get(m["check_no"]) or ("", "", ""))[:3]
+    whose_rule = ROLE_NAME.get(whose_rule, whose_rule) if m["check_no"] > 1000 else whose_rule
+    checked = con.execute("SELECT checked, note, at FROM v1_checked WHERE check_no=?", (m["check_no"],)).fetchone()
+    run_ = con.execute("SELECT at, ok, detail FROM runs WHERE source='v1'").fetchone()
+    tid = (re.search(r"/task/([A-Za-z0-9]+)", m.get("link") or "") or [None, None])[1]
+    pl = con.execute("SELECT * FROM places WHERE name=? AND platform IN ('whatsapp','telegram','upwork') ORDER BY last_activity DESC", (m["place"],)).fetchone()
+    pl = dict(pl) if pl else None
+    # every check run on the same place (or the same Todoist card)
+    if tid:
+        logs = con.execute("SELECT check_no, result, detail, place FROM v1_place_log WHERE item=? ORDER BY check_no", (tid,)).fetchall()
+    else:
+        keys = [pl["key"]] if pl else []
+        logs = con.execute(f"SELECT check_no, result, detail, place FROM v1_place_log WHERE place=? {'OR key=?' if keys else ''} ORDER BY check_no",
+                           [m["place"]] + keys).fetchall()
+    others = [dict(r) for r in con.execute("SELECT id, check_no, title, owner FROM v1_misses WHERE closed_at IS NULL AND id!=? AND "
+                                           + ("link LIKE ?" if tid else "place=?") + " AND COALESCE(kind,'miss')='miss' ORDER BY check_no",
+                                           (mid, f"%/task/{tid}%" if tid else m["place"]))]
+    # the source itself
+    src_rows, src_title = [], ""
+    if m["platform"] in ("whatsapp", "telegram") or (pl and m["platform"] == "crm" and pl["platform"] in ("whatsapp", "telegram")):
+        pk = pl["key"] if pl else None
+        team = [n.lower() for n in v1.team_names(con)]
+        if pl and pl["platform"] == "whatsapp":
+            src_title = "Last messages in this WhatsApp chat (what the check read)"
+            src_rows = [(r[0], r[1] or ("us" if r[3] else "?"), r[2], r[3] or r[4] == "team") for r in con.execute(
+                "SELECT time, author, text, from_me, who FROM wa_messages WHERE chat_id=? AND time>=? ORDER BY time DESC LIMIT 15", (pk, v1.MONITOR_START))]
+        elif pl and pl["platform"] == "telegram":
+            src_title = "Last messages in this Telegram group (what the check read)"
+            src_rows = [(r[0], r[1] or "?", r[2], bool(r[3]) or any(t_ in (r[1] or "").lower() for t_ in team)) for r in con.execute(
+                "SELECT time, from_name, text, is_bot FROM tg_messages WHERE chat_id=? AND time>=? ORDER BY time DESC LIMIT 15", (pk, v1.MONITOR_START))]
+    card = con.execute("SELECT i.*, p.name AS board, s.name AS section, u.name AS assignee, a.name AS adder FROM td_items i "
+                       "LEFT JOIN td_projects p ON p.id=i.project_id LEFT JOIN td_sections s ON s.id=i.section_id "
+                       "LEFT JOIN td_users u ON u.id=i.responsible_uid LEFT JOIN td_users a ON a.id=i.added_by_uid WHERE i.id=?", (tid,)).fetchone() if tid else None
+    acts = con.execute("SELECT event_date, event_type, initiator, extra FROM td_activity WHERE item_id=? ORDER BY event_date DESC LIMIT 12", (tid,)).fetchall() if tid else []
+    notes = con.execute("SELECT posted_at, posted_uid, content FROM td_notes WHERE item_id=? AND is_deleted=0 ORDER BY posted_at DESC LIMIT 8", (tid,)).fetchall() if tid else []
+    users = dict(con.execute("SELECT id, name FROM td_users").fetchall())
+    con.close()
+    f = lambda x: (coverage._t(x).astimezone(IST).strftime("%d %b %Y, %H:%M IST") if x and coverage._t(x) else "–")
+    lab = ("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"])
+    kind = m.get("kind") or "miss"
+    status = ("Counted as not done" if kind == "miss" and not m.get("dup_of") else
+              "Not counted: the same client is already counted by another check" if m.get("dup_of") else
+              {"cleanup": "Not counted: old backlog (late before 1 Dec or before switch-on), listed once for cleanup",
+               "info": "Not counted: listed for the report only"}.get(kind, kind))
+    step = lambda n, t_, body: (f'<div class="wy-step"><div class="wy-n">{n}</div><div class="wy-b"><h3>{t_}</h3>{body}</div></div>')
+    kv = lambda rows_: '<dl class="wy-kv">' + "".join(f'<dt>{E(k)}</dt><dd>{v}</dd>' for k, v in rows_ if v not in (None, "")) + '</dl>'
+    srclink = (f'<a href="{E(m["link"])}" target="_blank" rel="noopener">{E(m["link"])}</a>' if m.get("link") else "")
+    place_link = f'<a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a>'
+    body = [f'<a class="crumb" href="javascript:history.back()">← Back</a><div class="head"><div><h1>Why is this not done?</h1>'
+            f'<p>The full trail for one item: where it came from, which check, what the system read, how it decided, and why this owner.</p></div></div>',
+            f'<div class="card wy-top"><div class="wy-top-in"><span class="chip cno">{E(lab)}</span>'
+            f'<span class="chip {"late" if kind == "miss" and not m.get("dup_of") else "grey"}">{E(status)}</span></div>'
+            f'<div class="wy-title">{E(m["title"])}</div><div class="mut">{E(PLAT.get(m["platform"], m["platform"]))} · {place_link} · whose miss: <b>{E(m["owner"] or "")}</b></div></div>']
+    body.append('<div class="card wy-steps">')
+    body.append(step(1, "Where it came from", kv([
+        ("Platform", E(PLAT.get(m["platform"], m["platform"]))), ("Group, project or client", place_link),
+        ("Category", E((pl or {}).get("category") or "")), ("Source link", srclink),
+        ("Todoist card", (f'{E(card["content"])} · board {E(card["board"] or "")} · column {E(card["section"] or "none")} · assignee '
+                          f'{E(card["assignee"] or "nobody")} · due {E((card["due_date"] or "none")[:10])} · added by {E(card["adder"] or "?")}') if card else "")])))
+    body.append(step(2, "The check that found it", kv([
+        ("Check", E(lab)), ("The rule", E(clean(rule))), ("Area", E(area)), ("Whose miss, by the rule", E(whose_rule)),
+        ("What this check read on the last run", E(checked[1]) if checked else "not run yet"),
+        ("Last run", f'{f(run_[0])}{"" if run_[1] else " (with a fault: " + E(str(run_[2])[:160]) + ")"}' if run_ else "")])))
+    ev = (f'<div class="quote">{E(m["evidence"])}</div>' if m.get("evidence") else "")
+    body.append(step(3, "What the system found", kv([("Finding", E(m["title"])), ("Details", E(m["detail"] or "")),
+                                                    ("Evidence", ev)])))
+    body.append(step(4, "The decision", kv([
+        ("Result", f'<b>{E(status)}</b>'), ("Counts from", E(f(m["since"]))), ("First seen by the monitor", E(f(m.get("first_seen")))),
+        ("Last confirmed", E(f(m.get("last_seen")))),
+        ("What closes it", "It closes by itself on the next run (every 30 min) once the rule is met: the reply is sent, the card is done or dated, "
+                           "or the missing card or line is added.")])))
+    body.append(step(5, "Whose miss, and why", kv([("Whose miss", f'<b>{E(m["owner"] or "")}</b>'),
+        ("Why this person", E(m.get("owner_why") or "Recorded before 24 Dec; the next run (within 30 min) adds the reason."))])))
+    body.append('</div>')
+    if src_rows:
+        trs = "".join(f'<tr><td class="nowrap small mut">{E(f(t_))}</td><td class="nowrap"><span class="chip {"info" if us else "grey"}">{"Team" if us else "Client"}</span> '
+                      f'{E(who_)}</td><td>{E((txt or "")[:400])}</td></tr>' for t_, who_, txt, us in src_rows)
+        body.append(f'<div class="card"><div class="sec-head">{ICON["chat"] if "chat" in ICON else ICON["list"]}<h2>{E(src_title)}</h2>'
+                    f'<span class="pill">{len(src_rows)}</span><span class="hint">newest first, since 1 Dec</span></div>'
+                    f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>Who</th><th>Message</th></tr></thead><tbody>{trs}</tbody></table></div></div>')
+    if card:
+        trs = "".join(f'<tr><td class="nowrap small mut">{E(f(a[0]))}</td><td>{E(a[1])}</td><td>{E(users.get(str(a[2]), str(a[2] or "")))}</td>'
+                      f'<td class="small mut">{E(_act_text(a[3]))}</td></tr>' for a in acts)
+        trs += "".join(f'<tr><td class="nowrap small mut">{E(f(n_[0]))}</td><td>comment</td><td>{E(users.get(str(n_[1]), str(n_[1])))}</td>'
+                       f'<td class="small">{E(MENTION.sub("", n_[2] or "")[:300])}</td></tr>' for n_ in notes)
+        if trs:
+            body.append(f'<div class="card"><div class="sec-head">{ICON["check"]}<h2>What happened on the Todoist card</h2><span class="hint">activity and comments, newest first</span></div>'
+                        f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody>{trs}</tbody></table></div></div>')
+    rows_ = "".join(f'<tr><td><span class="chip cno">{E(("Check " if n < 100 else "") + v1.LABEL(n))}</span></td><td>{E(clean((ALL.get(n) or ("", "?"))[1]))}</td>'
+                    f'<td><span class="chip {"ok" if r_ in ("ok", "done") else "late" if r_ == "not done" else "grey"}">'
+                    f'{"Done" if r_ in ("ok", "done") else "Not done" if r_ == "not done" else "Old backlog" if r_ == "old" else E(r_)}</span></td>'
+                    f'<td class="small mut">{E((d_ or "").split("|", 1)[-1])}</td></tr>' for n, r_, d_, _p in logs)
+    body.append(f'<div class="card"><div class="sec-head">{ICON["list"]}<h2>Every check run on this {"card" if tid else "place"}</h2><span class="pill">{len(logs)}</span>'
+                f'<span class="hint">the last run, done and not done</span></div>'
+                + (f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>Check</th><th>The rule</th><th>Result</th><th>Why</th></tr></thead><tbody>{rows_}</tbody></table></div>'
+                   if rows_ else '<div class="empty">No other checks logged for this place on the last run.</div>') + '</div>')
+    if others:
+        body.append(f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Other open misses on the same {"card" if tid else "place"}</h2><span class="pill">{len(others)}</span></div>'
+                    '<div class="tbl-wrap"><table class="cv-tbl"><tbody>' + "".join(
+                        f'<tr><td><span class="chip cno">{E(("Check " if o["check_no"] < 100 else "") + v1.LABEL(o["check_no"]))}</span></td><td>{E(o["title"])}</td>'
+                        f'<td class="small">whose miss: {E(o["owner"] or "")}</td><td class="r"><a class="btn sm ghost" href="/why?id={urllib.parse.quote(o["id"])}">Why?</a></td></tr>'
+                        for o in others) + '</tbody></table></div></div>')
+    body.append(f'<p class="mut small">Item id {E(mid)} · read only.</p>')
+    return page("Why is this not done?", "".join(body), user, "home")
+
+MENTION = re.compile(r"\(todoist-mention://[^)]*\)")
+
+def _act_text(extra):
+    try: x = json.loads(extra or "{}")
+    except Exception: return ""
+    bits = []
+    if "last_due_date" in x or "due_date" in x: bits.append(f'due {(x.get("last_due_date") or "none")[:10]} → {(x.get("due_date") or "none")[:10]}')
+    if "last_responsible_uid" in x or "responsible_uid" in x: bits.append("assignee changed")
+    if x.get("content"): bits.append(f'“{str(x["content"])[:80]}”')
+    if x.get("section_id"): bits.append("moved to another column")
+    return "; ".join(bits)
+
 def v1_csv(what="items"):
     """Today's checks as a spreadsheet file: every open item (default), or one line per check with what was read."""
     import csv, io
@@ -1087,6 +1221,127 @@ def checks_page(user, plat, res, q):
     out.append('</tbody></table></div></div>')
     return page("Checks", "".join(out), user, "checks", {"not_done": nd})
 
+def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
+    """24 Dec meeting: every individual check of the last run (check x place or card), done or not done, with the reason,
+    and for a not-done line the item it made, whose miss and why. One function for the page and the Excel file."""
+    import v1
+    con = db()
+    getcat = v1_category(con)
+    names = dict(con.execute("SELECT id, name FROM td_projects").fetchall())
+    titles = dict(con.execute("SELECT id, content FROM td_items").fetchall())
+    run_ = con.execute("SELECT at FROM runs WHERE source='v1'").fetchone()
+    miss_by = {m["id"]: dict(m) for m in con.execute("SELECT id, owner, owner_why FROM v1_misses WHERE closed_at IS NULL")}
+    rows = []
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    for r in con.execute("SELECT platform, key, place, check_no, result, detail, item, miss_id FROM v1_place_log ORDER BY platform, place, check_no"):
+        place = r["place"] or ""
+        cat_ = getcat({"platform": r["platform"], "place": place})
+        item_title, why = (r["detail"] or "").split("|", 1) if r["item"] and "|" in (r["detail"] or "") else ("", r["detail"] or "")
+        if r["item"] and not item_title: item_title = titles.get(r["item"], "")
+        result = {"ok": "Done", "done": "Done (in Completed)", "not done": "Not done", "old": "Old backlog"}.get(r["result"], r["result"])
+        m = miss_by.get(r["miss_id"]) if r["miss_id"] else None
+        rows.append({"platform": r["platform"], "plat_name": PLAT.get(r["platform"], r["platform"]), "category": cat_, "place": place,
+                     "item": item_title, "item_id": r["item"] or "", "check_no": r["check_no"],
+                     "check": ("Check " if r["check_no"] < 100 else "") + v1.LABEL(r["check_no"]) if r["check_no"] else "Completed",
+                     "rule": clean((ALL.get(r["check_no"]) or ("", "Card in a Completed column: no checks needed"))[1]),
+                     "result": result, "raw": r["result"], "why": why,
+                     "owner": (m or {}).get("owner") or "", "owner_why": (m or {}).get("owner_why") or "", "miss_id": (m or {}).get("id") or "",
+                     "link": f"https://app.todoist.com/app/task/{r['item']}" if r["item"] else ""})
+    con.close()
+    ql = q.lower()
+    sel = [x for x in rows if (plat == "all" or x["platform"] == plat) and (no == "all" or str(x["check_no"]) == no)
+           and (res == "all" or (res == "done" and x["raw"] in ("ok", "done")) or x["raw"] == res)
+           and (cat == "all" or x["category"] == cat)
+           and (not ql or ql in (x["place"] + " " + x["item"] + " " + x["why"] + " " + x["owner"] + " " + x["check"]).lower())]
+    return rows, sel, (run_[0] if run_ else None)
+
+def devchecks_page(user, plat, no, res, cat, q):
+    import v1
+    rows, sel, at = dev_rows(plat, no, res, cat, q)
+    qs = urllib.parse.urlencode({"p": plat, "c": no, "r": res, "cat": cat, "q": q})
+    n_done = sum(1 for x in rows if x["raw"] in ("ok", "done")); n_nd = sum(1 for x in rows if x["raw"] == "not done")
+    n_old = sum(1 for x in rows if x["raw"] == "old")
+    when = coverage._t(at).astimezone(IST).strftime("%d %b %Y, %H:%M IST") if at and coverage._t(at) else "never"
+    out = [f'<div class="head"><div><h1>Developer checks</h1><p>Every individual check of the last run ({E(when)}): each check on each chat, '
+           f'room, CRM card and Todoist card, done or not done, with the reason. For auditing and for finding a wrong result.</p></div>'
+           f'<div class="tools"><a class="btn" href="/checks.xlsx?{qs}">{ICON["file"]}Download Excel</a>'
+           f'<a class="btn ghost" href="/checks.xlsx">{ICON["file"]}Excel: everything</a></div></div>']
+    out.append('<div class="grid g4">' + stat(f"{len(rows):,}", "Checks run", "one line per check per place or card")
+               + stat(f"{n_done:,}", "Done", "the rule was met", "ok")
+               + stat(f"{n_nd:,}", "Not done", f"{sum(1 for x in rows if x['raw'] == 'not done' and x['platform'] in PLAT):,} on the five platforms (the Not done page), "
+                      f"the rest team and monitor items", "late" if n_nd else "")
+               + stat(f"{n_old:,}", "Old backlog", "late before 1 Dec, listed once, not counted") + '</div>')
+    # by check
+    by = {}
+    for x in rows: by.setdefault(x["check_no"], [x["check"], x["rule"], 0, 0, 0])
+    for x in rows:
+        b = by[x["check_no"]]; b[2 if x["raw"] in ("ok", "done") else 3 if x["raw"] == "not done" else 4] += 1
+    trs = "".join(f'<tr class="ck-row" onclick="location.href=\'/checks?c={k}\'"><td><span class="ck-no">{E(b[0])}</span></td><td>{E(b[1])}</td>'
+                  f'<td class="r num">{b[2] + b[3] + b[4]}</td><td class="r num" style="color:var(--ok)">{b[2]}</td>'
+                  f'<td class="r num"><b class="{"tm-red" if b[3] else "mut"}">{b[3]}</b></td><td class="r num mut">{b[4]}</td></tr>'
+                  for k, b in sorted(by.items()))
+    out.append(f'<details class="card ck-card" {"open" if no == "all" and not q else ""}><summary class="sec-head"><span class="ck-caret"></span><h2>By check</h2>'
+               f'<span class="pill">{len(by)}</span><span class="hint">click a check to see its lines</span></summary>'
+               '<div class="tbl-wrap"><table class="cv-tbl ck-tbl"><thead><tr><th style="width:80px">Check</th><th>The rule</th><th class="r" style="width:80px">Run</th>'
+               f'<th class="r" style="width:80px">Done</th><th class="r" style="width:90px">Not done</th><th class="r" style="width:90px">Old</th></tr></thead><tbody>{trs}</tbody></table></div></details>')
+    opt = lambda cur, vals: "".join(f'<option value="{E(str(k))}"{" selected" if str(k) == str(cur) else ""}>{E(v)}</option>' for k, v in vals)
+    cats = sorted({x["category"] for x in rows})
+    out.append(f'<div class="card cv-places"><div class="sec-head">{ICON["list"]}<h2>Every check</h2><span class="pill">{len(sel):,}</span>'
+               f'<span class="hint">{"showing the first 3,000; the Excel file has all" if len(sel) > 3000 else "of the last run"}</span></div>'
+               f'<form method="get" action="/checks" class="cv-bar dv-form">'
+               f'<select name="p">{opt(plat, [("all", "All platforms")] + list(PLAT.items()))}</select>'
+               f'<select name="cat">{opt(cat, [("all", "All categories")] + [(c_, c_) for c_ in cats])}</select>'
+               f'<select name="c">{opt(no, [("all", "All checks")] + [(k, f"{b[0]}: {b[1][:50]}") for k, b in sorted(by.items())])}</select>'
+               f'<select name="r">{opt(res, [("all", "All results"), ("done", "Done"), ("not done", "Not done"), ("old", "Old backlog")])}</select>'
+               f'<input type="search" name="q" value="{E(q)}" placeholder="Search place, card, reason or person">'
+               f'<button class="btn sm">Show</button><a class="btn sm ghost" href="/checks">Clear</a></form>'
+               '<div class="tbl-wrap"><table class="cv-tbl dv-tbl"><thead><tr><th>Platform</th><th>Group, project or client</th><th>Check</th><th>Result</th>'
+               '<th>Why</th><th>Whose miss</th><th></th></tr></thead><tbody>')
+    chip = {"ok": "ok", "done": "ok", "not done": "late", "old": "grey"}
+    for x in sel[:3000]:
+        out.append(f'<tr><td class="nowrap">{E(x["plat_name"])}<div class="cv-sub">{E(x["category"])}</div></td>'
+                   f'<td><div class="cv-name" style="font-weight:500">{E(x["place"])}</div>' + (f'<div class="cv-sub" style="max-width:320px">{E(x["item"])}</div>' if x["item"] else "") + '</td>'
+                   f'<td class="nowrap"><span class="ck-no">{E(x["check"])}</span></td><td class="nowrap"><span class="chip {chip.get(x["raw"], "grey")}">{E(x["result"])}</span></td>'
+                   f'<td class="small mut">{E(x["why"][:300])}</td><td class="small">{E(x["owner"])}</td>'
+                   f'<td class="r nowrap">' + (f'<a class="btn sm ghost why" href="/why?id={urllib.parse.quote(x["miss_id"])}">Why?</a>' if x["miss_id"] else "") + '</td></tr>')
+    if not sel: out.append('<tr><td colspan="7"><div class="empty">No checks match.</div></td></tr>')
+    out.append('</tbody></table></div></div><p class="mut small">The older rule log (before the V1 checks) is still at <a href="/checks?src=rules">/checks?src=rules</a>.</p>')
+    return page("Developer checks", "".join(out), user, "checks")
+
+def devchecks_xlsx(plat, no, res, cat, q):
+    import io
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    rows, sel, at = dev_rows(plat, no, res, cat, q)
+    wb = Workbook(); ws = wb.active; ws.title = "Every check"
+    head = ["Run at (IST)", "Platform", "Category", "Group, project or client", "Todoist card", "Check", "The rule", "Result", "Why",
+            "Whose miss", "Why that person", "Card link", "Why page"]
+    ws.append(head)
+    when = coverage._t(at).astimezone(IST).strftime("%Y-%m-%d %H:%M") if at and coverage._t(at) else ""
+    for x in sel:
+        ws.append([when, x["plat_name"], x["category"], x["place"], x["item"], x["check"], x["rule"], x["result"], x["why"],
+                   x["owner"], x["owner_why"], x["link"], f"https://monitoring.insightfusionanalytics.com/why?id={x['miss_id']}" if x["miss_id"] else ""])
+    s2 = wb.create_sheet("By check")
+    s2.append(["Check", "The rule", "Run", "Done", "Not done", "Old backlog"])
+    by = {}
+    for x in sel:
+        b = by.setdefault(x["check_no"], [x["check"], x["rule"], 0, 0, 0, 0]); b[2] += 1
+        b[3 if x["raw"] in ("ok", "done") else 4 if x["raw"] == "not done" else 5] += 1
+    for k in sorted(by): s2.append(by[k])
+    bold, fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="4F35C9")
+    red = PatternFill("solid", fgColor="FDECEC"); green = PatternFill("solid", fgColor="EAF7EE")
+    for sh, widths in ((ws, [16, 11, 18, 40, 44, 10, 50, 14, 60, 22, 50, 40, 40]), (s2, [10, 70, 8, 8, 10, 12])):
+        for c_ in sh[1]: c_.font, c_.fill = bold, fill
+        for i, w in enumerate(widths): sh.column_dimensions[chr(65 + i)].width = w
+        sh.freeze_panes = "A2"; sh.auto_filter.ref = sh.dimensions
+    for r_ in ws.iter_rows(min_row=2):
+        res_ = r_[7].value
+        if res_ == "Not done": r_[7].fill = red
+        elif (res_ or "").startswith("Done"): r_[7].fill = green
+        for c_ in (r_[6], r_[8], r_[10]): c_.alignment = Alignment(wrap_text=False)
+    buf = io.BytesIO(); wb.save(buf)
+    return buf.getvalue()
+
 CAT_CLS = {"Project Management": "c1", "Sales": "c2", "Hiring": "c3", "Hackathon": "c4", "Product Development": "c5",
            "Management Tasks": "c6", "Finance & Legal": "c7", "Rest": "c8", "Unsorted": "c0"}
 
@@ -1290,6 +1545,10 @@ class H(BaseHTTPRequestHandler):
         u, role = self.user()
         if not u:
             return self.redirect("/login")
+        REQ.role = role
+        if url.path == "/why":
+            if role != "admin": return self.send(403, page("Admins only", "<p>The trail behind each item is for admins.</p>", u))
+            return self.send(200, why_page(u, q.get("id", "")[:200]))
         if url.path == "/":
             return self.send(200, misses_page(u, role, q.get("tab", "all"), q.get("cat", "all")))
         if url.path == "/v1":
@@ -1324,6 +1583,13 @@ class H(BaseHTTPRequestHandler):
                 d = v1_data()
                 body, fn = pdfreport.checks(d, what, PLAT, d.v1.LABEL, clean, IST, coverage._t), f"ifa-checks-{'per-check' if what == 'summary' else 'all-items'}-{day}.pdf"
             return self.send(200, body, "application/pdf", {"Content-Disposition": f'attachment; filename="{fn}"'})
+        if url.path == "/checks.xlsx":
+            day = datetime.now(IST).strftime("%Y-%m-%d")
+            body = devchecks_xlsx(q.get("p", "all")[:12], q.get("c", "all")[:8], q.get("r", "all")[:10], q.get("cat", "all")[:40], q.get("q", "").strip()[:80])
+            return self.send(200, body, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                             {"Content-Disposition": f'attachment; filename="ifa-developer-checks-{day}.xlsx"'})
+        if url.path == "/checks" and q.get("src") != "rules":
+            return self.send(200, devchecks_page(u, q.get("p", "all")[:12], q.get("c", "all")[:8], q.get("r", "all")[:10], q.get("cat", "all")[:40], q.get("q", "").strip()[:80]))
         if url.path == "/checks":
             return self.send(200, checks_page(u, q.get("p", "all"), q.get("r", "all"), q.get("q", "").strip()[:80]))
         if url.path == "/coverage":

@@ -33,7 +33,7 @@ SETTINGS = {
     "review_hours": ("24", "Hours a card may sit in In Review (check 26)"),
     "card_hours": ("24", "Hours to put a new lead, chat or card into the CRM / give a card an owner and date (4, 16, 22, rule 19)"),
     "followup_days": ("30", "An old client's CRM follow-up date must be at most this many days ahead (check 14)"),
-    "default_owner": ("Temi", "Whose miss it is when the client's CRM card names no owner"),
+    "default_owner": ("Temi", "Not used since 24 Dec: with no assignee on the client's CRM card the miss says “Needs an owner”"),
     "crm_owner": ("Mohanapriya", "Who keeps the CRM (checks 4, 14, 15, 17, 18, 22)"),
     "switch_on": ("", "Switch-on date (YYYY-MM-DD). Older overdue or ownerless cards are listed once for cleanup, not counted (rule 55)"),
 }
@@ -284,9 +284,32 @@ def card_for(c, name, wa_key=None):
         if len(words) >= 2 and not all(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2]): return None
     return card
 
+NO_OWNER = "Needs an owner"
+
+class Own(str):
+    """A person's name that also carries why it is that person (24 Dec meeting: no name without a visible source)."""
+    def __new__(cls, name, why=""):
+        o = super().__new__(cls, name or NO_OWNER)
+        o.why = why
+        return o
+
 def owner_of(c, name, wa_key=None):
+    """Whose miss on a client chat: the assignee of the client's CRM card. No default name (24 Dec): no assignee, no owner."""
     card = card_for(c, name, wa_key)
-    return (card or {}).get("owner") or c.default_owner
+    if card and card.get("owner"):
+        return Own(card["owner"], f"Assignee of the client's CRM card “{card['content']}” (CRM Workflow, {card.get('section') or 'no section'})")
+    if card:
+        return Own(NO_OWNER, f"The client's CRM card “{card['content']}” has no assignee in Todoist, so no one is named. "
+                             "Assign that card to set whose miss it is.")
+    return Own(NO_OWNER, f"No CRM card matches “{client_name(name) or name}”, so no one is named. "
+                         "Add a CRM card for this client (or a “WhatsApp: <chat name>” line on its card) and assign it.")
+
+def todo_owner(c, it, role="assignee"):
+    who_ = card_owner(c, it)
+    if who_: return Own(who_, f"Assignee of the Todoist card ({role})")
+    sh = it.get("responsible_uid") and str(it.get("responsible_uid")) == SHARED_UID
+    return Own(NO_OWNER, "The Todoist card is assigned to the shared login, which counts as no one" if sh
+               else "The Todoist card has no assignee, so no one is named")
 
 def who(c, uid):
     return (c.users.get(str(uid)) or str(uid)) + (" (shared login)" if str(uid) == SHARED_UID else "")
@@ -305,9 +328,10 @@ def wa_msgs(con, key):
         "AND mtype NOT IN ('revoked','call_log','e2e_notification') ORDER BY time", (key, MONITOR_START))]
 
 def M(no, plat, place, key_parts, title, detail, owner, since, link_=None, evidence="", kind="miss", client=None):
+    why = getattr(owner, "why", "") or ""
     return {"id": mid("v1", no, plat, *key_parts), "check_no": no, "platform": plat, "place": place, "title": title[:300],
-            "detail": detail, "evidence": (evidence or "")[:300], "owner": owner, "since": since, "link": link_, "kind": kind,
-            "client": client}
+            "detail": detail, "evidence": (evidence or "")[:300], "owner": str(owner) if owner else NO_OWNER, "owner_why": why,
+            "since": since, "link": link_, "kind": kind, "client": client}
 
 # ---------------------------------------------------------------- chat checks
 def reply_check(c, no, plat, place, msgs, names, owner, link_=None, note="", extra=None):
@@ -370,7 +394,8 @@ def person_extra(con, c, key, msgs):
 PLOG = []   # every check made on every chat, with its result: the group page shows them all
 
 def plog(plat, key, place, no, miss, ok_detail):
-    PLOG.append((plat, str(key), place, no, "not done" if miss else "ok", (miss["title"] + ". " + miss["detail"]) if miss else ok_detail, None))
+    PLOG.append([plat, str(key), place, no, "not done" if miss else "ok", (miss["title"] + ". " + miss["detail"]) if miss else ok_detail, None,
+                 (miss or {}).get("id")])
 
 def chat_state(msgs, names):
     team = [m for m in msgs if is_team(m[1], names, m[3], m[4])]
@@ -446,6 +471,7 @@ def upwork(con, c, names, out, counted):
         if room in by:
             m = reply_check(c, 19, "upwork", info["name"], by[room], names, owner_of(c, info["name"]),
                             f"https://www.upwork.com/ab/messages/rooms/{room}")
+            plog("upwork", room, info["name"], 19, m, f"Answered or not due yet: {chat_state(by[room], names)}")
             if m: out.append(m)
     counted[19] = (sum(1 for r in client_rooms if r in by), "Upwork client rooms with messages since 1 Dec (hiring rooms left out)")
     return [(r, rooms[r], r in by) for r in client_rooms]
@@ -455,7 +481,8 @@ TOUCH = [("WhatsApp", r"whats\s*app"), ("Telegram", r"telegram"), ("GitHub", r"g
          ("Drive", r"(one\s*drive|google\s*drive|drive)")]
 
 def crm_checks(con, c, out, counted, proj, sales, up_rooms):
-    lim = float(c.S["card_hours"]); fdays = int(c.S["followup_days"]); cm = c.crm_owner
+    lim = float(c.S["card_hours"]); fdays = int(c.S["followup_days"])
+    cm = Own(c.crm_owner, f"Keeps the CRM: the V1 setting “CRM owner” names {c.crm_owner} for every CRM check")
     crm_link = f"https://app.todoist.com/app/project/{c.boards.get('CRM Workflow', '')}"
     wa_first = dict(con.execute("SELECT chat_id, min(time) FROM wa_messages GROUP BY chat_id").fetchall())
     # 4: every WhatsApp lead (sales list + new unsorted chats) has a CRM card within 24 h
@@ -474,12 +501,14 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
     limit = (c.now.astimezone(IST) + timedelta(days=fdays)).strftime("%Y-%m-%d")
     for name in c.old_clients:
         card = card_for(c, name)
-        if card and card["due_date"] and c.today <= card["due_date"][:10] <= limit: continue
+        if card and card["due_date"] and c.today <= card["due_date"][:10] <= limit:
+            plog("crm", name, name, 14, None, f"CRM card “{card['content']}” has a follow-up date {card['due_date'][:10]} within {fdays} days"); continue
         why = ("No CRM card" if not card else "CRM card has no follow-up date" if not card["due_date"] else
                f"Follow-up date {card['due_date'][:10]} has passed" if card["due_date"][:10] < c.today else
                f"Follow-up date {card['due_date'][:10]} is more than {fdays} days ahead")
         out.append(M(14, "crm", name, (name,), f"Old client: {why.lower()}", why + (f" (card “{card['content']}”)" if card else ""),
                      cm, MONITOR_START + "T00:00:00Z", link(card["id"]) if card else crm_link, client=client_name(name)))
+        plog("crm", name, name, 14, out[-1], "")
     counted[14] = (len(c.old_clients), f"{len(c.old_clients)} old clients (Client Completed or Client Lost in the old clients list)")
     # 15 and 17: client cards
     wa_keys = {client_name(n) for n in c.wa_names.values()} - {""}
@@ -491,21 +520,28 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
             out.append(M(15, "crm", r["content"], (r["id"],), "Client card has no WhatsApp chat we can read",
                          f"No WhatsApp chat matches “{r['key']}” and the card has no “WhatsApp: <chat name>” (or “WhatsApp: none”) line",
                          cm, r["added_at"], link(r["id"]), client=r["key"]))
+        plog("crm", r["id"], r["content"], 15, out[-1] if not has_wa else None,
+             f"A WhatsApp chat matches “{r['key']}”" + (f" (card line “WhatsApp: {r['wa_line']}”)" if r["wa_line"] else ""))
         desc = r.get("description") or ""
         miss = [lab for lab, rx in TOUCH if not re.search(rf"^\W*{rx}\W*:", desc, re.I | re.M)]
         if miss:
             out.append(M(17, "crm", r["content"], (r["id"],), f"Card missing touch points: {', '.join(miss)}",
                          "Each line goes in the card description, e.g. “Telegram: none”, “GitHub: <link>”", cm, r["added_at"], link(r["id"]),
                          client=r["key"]))
+        plog("crm", r["id"], r["content"], 17, out[-1] if miss else None, "Every touch-point line (WhatsApp, Telegram, GitHub, Loom, Drive) is on the card")
     counted[15] = counted[17] = (len(live), f"{len(live)} client cards (active and open leads) in CRM Workflow")
     # 16: open lead has a next step with a date (not past), after 24 h
     leads = [r for r in c.cards if r["stage"] == "lead"]
     for r in leads:
-        if hrs(c.now, t(r["added_at"])) < lim: continue
-        if r["due_date"] and r["due_date"][:10] >= c.today: continue
+        if hrs(c.now, t(r["added_at"])) < lim:
+            plog("crm", r["id"], r["content"], 16, None, f"Card added less than {int(lim)} h ago: not due yet"); continue
+        if r["due_date"] and r["due_date"][:10] >= c.today:
+            plog("crm", r["id"], r["content"], 16, None, f"Next step dated {r['due_date'][:10]}"); continue
         out.append(M(16, "crm", r["content"], (r["id"], r["due_date"] or ""),
                      "Open lead has no next step with a date" if not r["due_date"] else f"Open lead's next step date {r['due_date'][:10]} has passed",
-                     f"Stage: {r['section']}", r["owner"] or c.default_owner, r["added_at"], link(r["id"]), client=r["key"]))
+                     f"Stage: {r['section']}", Own(r["owner"], "Assignee of the lead's CRM card") if r["owner"] else
+                     Own(NO_OWNER, "The lead's CRM card has no assignee, so no one is named"), r["added_at"], link(r["id"]), client=r["key"]))
+        plog("crm", r["id"], r["content"], 16, out[-1], "")
     counted[16] = (len(leads), f"{len(leads)} open lead cards")
     # 18 (reverse) and 22 (new Upwork lead): platform -> CRM
     n18 = 0
@@ -582,11 +618,12 @@ def todoist_checks(con, c, out, counted):
         it = items.get(e["item_id"], {})
         title = x.get("content") or it.get("content") or "?"
         out.append(M(23, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Date moved {od} → {nd}: {title}",
-                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", who(c, e["initiator"]), iso(when), link(e["item_id"]), kind="info"))
+                     f"Changed by {who(c, e['initiator'])} on {fmt(when)} IST", Own(who(c, e["initiator"]), "Changed the date (Todoist activity log)"),
+                     iso(when), link(e["item_id"]), kind="info"))
         if o.astimezone(IST).date() <= when.astimezone(IST).date() and it and not it.get("checked") and not it.get("is_deleted"):
             out.append(M(24, "todoist", pname.get(e["project_id"], ""), (e["id"],), f"Due {od}, not done, moved to {nd}: {title}",
                          f"Moved by {who(c, e['initiator'])} on {fmt(when)} IST; card still open. Flagged to Anmol.",
-                         who(c, e["initiator"]), iso(when), link(e["item_id"])))
+                         Own(who(c, e["initiator"]), f"Moved the due date on {fmt(when)} IST (Todoist activity log)"), iso(when), link(e["item_id"])))
     counted[23] = counted[24] = (len(ev), f"{len(ev)} card updates read; {n23} were date changes")
     # 25 (kept on, 22 Dec): a person tagged in a comment must answer within 24 h. Comments are read for nothing else.
     clim = float(c.S["comment_hours"])
@@ -608,8 +645,8 @@ def todoist_checks(con, c, out, counted):
             it = items.get(item_id, {})
             if it.get("checked") or it.get("is_deleted"): continue
             ment = re.findall(r"\]\(todoist-mention://(\d+)", body)
-            owner = (who(c, ment[0]) if ment and str(ment[0]) in c.users else tags[0] if tags
-                     else (card_owner(c, it) or c.default_owner))
+            owner = (Own(who(c, ment[0]), "Tagged in the comment") if ment and str(ment[0]) in c.users else
+                     Own(tags[0], "Tagged in the comment") if tags else todo_owner(c, it, "no one tagged could be matched"))
             out.append(M(25, "todoist", pname.get(it.get("project_id"), ""), (n["id"],), f"Comment not answered: {it.get('content') or '?'}",
                          f"Comment by {who(c, n['posted_uid'])} on {fmt(t(n['posted_at']))} IST; no real answer since",
                          owner, n["posted_at"], link(item_id), re.sub(r"\(todoist-mention://[^)]*\)", "", body)))
@@ -626,7 +663,7 @@ def todoist_checks(con, c, out, counted):
         out.append(M(26, "todoist", pname.get(it["project_id"], ""), (it["id"], it["section_id"]),   # id does not move with an edit (core-10)
                      f"In Review for {int(hrs(c.now, since) // 24)} day(s): {it['content']}",
                      f"In Review since {fmt(since)} IST" + ("" if moved else " (at least)"),
-                     card_owner(c, it) or "Needs an owner", iso(since), link(it["id"])))
+                     todo_owner(c, it, "the reviewer"), iso(since), link(it["id"])))
     counted[26] = (n26, f"{n26} cards sitting in an In Review section")
     # 31 (was rule 7): an open card past its due date is a miss every day until it is ticked or its date changes. A Todoist deadline
     # counts as a date; Completed cards are skipped; a card in In Review stops counting for the person who did it (rule 46);
@@ -654,7 +691,7 @@ def todoist_checks(con, c, out, counted):
                              f"{'Old card past its ' + what if old else 'Past its ' + what} {late_on[:10]}: {it['content']}{rep_}",
                              f"Assigned to {owner or 'nobody: needs an owner'}" + (". Late before 1 Dec: old backlog, listed once, not counted." if old else
                                                                    f". Day {day_n(due, 0, c.now)} late."),
-                             owner or "Needs an owner", iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
+                             todo_owner(c, it), iso(due), link(it["id"]), kind="cleanup" if old else "miss"))
         dated = it["due_date"] or it.get("deadline") or it["is_recurring"]
         if (not owner or not dated) and it["section_id"] not in backlog:
             n19 += 1
@@ -665,7 +702,8 @@ def todoist_checks(con, c, out, counted):
             out.append(M(32, "todoist", board, (it["id"], lack), f"{'Old card' if old else 'Card'} with no {lack}: {it['content']}",
                          f"Added by {who(c, it['added_by_uid'])}" + (" before switch-on: listed once for cleanup, not counted." if old else
                                                                     "; needs an owner and a due date, or a move to Backlog"),
-                         who(c, it["added_by_uid"]) if it.get("added_by_uid") else c.default_owner, it["added_at"] or MONITOR_START,
+                         Own(who(c, it["added_by_uid"]), "Added the card (Todoist)") if it.get("added_by_uid") else
+                         Own(NO_OWNER, "Todoist does not say who added the card"), it["added_at"] or MONITOR_START,
                          link(it["id"]), kind="cleanup" if old else "miss"))
     counted[31] = (n7, f"Checked: {n7} open cards with a due date or a Todoist deadline on the 13 non-CRM boards (repeating cards included)")
     counted[32] = (n19, f"{n19} open cards without an owner or a date, outside Backlog sections")
@@ -681,11 +719,11 @@ def todoist_checks(con, c, out, counted):
         if it["checked"] and it["section_id"] not in done_ids: continue          # ticked: nothing to check
         board = pname.get(it["project_id"], ""); key = it["project_id"]; title = (it["content"] or "")[:120]
         if it["section_id"] in done_ids:
-            PLOG.append(("todoist", key, board, 0, "done", f"{title}|In the Completed column: counted as done, no checks needed", it["id"])); continue
+            PLOG.append(["todoist", key, board, 0, "done", f"{title}|In the Completed column: counted as done, no checks needed", it["id"], None]); continue
         def lg(no, ok_text):
             x = flagged.get((no, it["id"]))
-            PLOG.append(("todoist", key, board, no, "not done" if x and x["kind"] == "miss" else "old" if x else "ok",
-                         f"{title}|" + (x["title"] + ". " + x["detail"] if x else ok_text), it["id"]))
+            PLOG.append(["todoist", key, board, no, "not done" if x and x["kind"] == "miss" else "old" if x else "ok",
+                         f"{title}|" + (x["title"] + ". " + x["detail"] if x else ok_text), it["id"], (x or {}).get("id")])
         late_on = it["due_date"] or it.get("deadline")
         lg(31, f"Not late (due {late_on[:10]})" if late_on else "No due date to be late against")
         lg(32, "In a Backlog section: no owner or date needed" if it["section_id"] in backlog else "Has an owner and a date")
@@ -712,6 +750,8 @@ def new_blueprint_checks(con, c, out, counted, proj, up_rooms):
         cards = [i for i in load_items(con, "project_id=? AND is_deleted=0", (pid,)).values() if not i["checked"]] if pid else []
         ok = [i for i in cards if MEETING_CARD.search(i["content"] or "") and
               ((i["is_recurring"] and WEEKLY.search(i["due_string"] or "")) or c.today <= (i["due_date"] or "")[:10] <= week_end)]
+        plog(plat, key, name, 901, None if ok else {"title": "Weekly client meeting not scheduled", "detail": f"no meeting card on {board or 'any board'}"},
+             f"Meeting card: {ok[0]['content'][:80]}" if ok else "")
         if ok: continue
         out.append(M(901, plat, name, (client, c.today[:8] + "w" + str(c.now.astimezone(IST).isocalendar()[1])),
                      "Weekly client meeting not scheduled",
@@ -887,11 +927,11 @@ def main():
         n = now_iso(); ids = set()
         for x in out:
             ids.add(x["id"])
-            row = {k: x.get(k) for k in ("id", "check_no", "platform", "place", "title", "detail", "evidence", "owner", "since", "link", "kind", "dup_of")}
+            row = {k: x.get(k) for k in ("id", "check_no", "platform", "place", "title", "detail", "evidence", "owner", "owner_why", "since", "link", "kind", "dup_of")}
             row["n"] = n
-            con.execute("INSERT INTO v1_misses(id,check_no,platform,place,title,detail,evidence,owner,since,link,kind,dup_of,first_seen,last_seen) "
-                        "VALUES(:id,:check_no,:platform,:place,:title,:detail,:evidence,:owner,:since,:link,:kind,:dup_of,:n,:n) ON CONFLICT(id) DO UPDATE SET "
-                        "title=excluded.title, detail=excluded.detail, evidence=excluded.evidence, owner=excluded.owner, kind=excluded.kind, "
+            con.execute("INSERT INTO v1_misses(id,check_no,platform,place,title,detail,evidence,owner,owner_why,since,link,kind,dup_of,first_seen,last_seen) "
+                        "VALUES(:id,:check_no,:platform,:place,:title,:detail,:evidence,:owner,:owner_why,:since,:link,:kind,:dup_of,:n,:n) ON CONFLICT(id) DO UPDATE SET "
+                        "title=excluded.title, detail=excluded.detail, evidence=excluded.evidence, owner=excluded.owner, owner_why=excluded.owner_why, kind=excluded.kind, "
                         "dup_of=excluded.dup_of, last_seen=excluded.last_seen, closed_at=NULL", row)
         # a faulty source closes nothing: its open misses stay open until the source is read again (23 Dec audit core-13)
         keep_plat = set(c.faulty)
@@ -899,8 +939,22 @@ def main():
         for (i, plat_, no_) in con.execute("SELECT id, platform, check_no FROM v1_misses WHERE closed_at IS NULL").fetchall():
             if i not in ids and plat_ not in keep_plat and no_ not in keep_checks:
                 con.execute("UPDATE v1_misses SET closed_at=? WHERE id=?", (n, i))
+        # every miss has its line in the check log, even from checks that log only what they find (24 Dec: developer checks list)
+        # each miss is tied to exactly one line, so the Why page and the Excel file point at the right item
+        have = {p[7] for p in PLOG if p[7]}
+        for x in out:
+            if x["check_no"] == 23 or x["kind"] not in ("miss", "cleanup") or x["id"] in have: continue
+            tid = re.search(r"/task/([A-Za-z0-9]+)", x.get("link") or "")
+            tid = tid.group(1) if tid else None
+            res = "not done" if x["kind"] == "miss" else "old"
+            row = next((p for p in PLOG if p[3] == x["check_no"] and not p[7] and p[4] == res and
+                        ((tid and p[6] == tid) or (not tid and (p[2] == x["place"] or p[1] == x["place"])))), None)
+            if row: row[7] = x["id"]
+            else: PLOG.append([x["platform"], x["place"] or "", x["place"] or "", x["check_no"], res, f"{x['title']}. {x['detail'] or ''}", tid, x["id"]])
+            have.add(x["id"])
         con.execute("DELETE FROM v1_place_log")
-        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,at) VALUES(?,?,?,?,?,?,?,?)", [p + (n,) for p in PLOG])
+        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,miss_id,at) VALUES(?,?,?,?,?,?,?,?,?)",
+                        [tuple(p) + (n,) for p in PLOG])
         con.execute("DELETE FROM v1_checked")
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))

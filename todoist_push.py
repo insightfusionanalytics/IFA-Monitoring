@@ -37,11 +37,20 @@ def categories():
     return list(categorize.CATEGORIES)
 
 
+BY_PERSON = ("Project Management", "Sales")      # 24 Dec meeting: PM View B and Sales View A, one column per person
+NO_OWNER = "Needs an owner"
+
+
 def boards_list():
-    return [OVERVIEW] + ["cat:" + c for c in categories()] + [BACKLOG]
+    out = [OVERVIEW]
+    for c in categories():
+        out.append("cat:" + c)
+        if c in BY_PERSON: out.append("byp:" + c)
+    return out + [BACKLOG]
 
 
 def title(k):
+    if k.startswith("byp:"): return f"{k[4:]} · by person"
     return {OVERVIEW: "Overview", BACKLOG: "Old backlog"}.get(k, k[4:])
 
 
@@ -104,6 +113,15 @@ def dashboard():
     back = [m for m in d.rows if m.get("kind") == "cleanup"]
     con = db(); getcat = app.v1_category(con); con.close()
     for m in rows + back: m["category"] = getcat(m)
+    # one column per person: a short name ("Temi") joins the one full Todoist name it starts ("Temi Oresanya")
+    fulls = {who_short(m["owner"]) for m in rows if " " in who_short(m["owner"] or "")}
+    def person(o):
+        o = who_short(o) or NO_OWNER
+        if o == "Insight Fusion Analytics": return "Shared login"       # the shared login's own name, without the "(shared login)" tag
+        if o == NO_OWNER or " " in o: return o
+        hit = [f for f in fulls if f.lower().startswith(o.lower() + " ")]
+        return hit[0] if len(hit) == 1 else o
+    for m in rows + back: m["person"] = person(m["owner"])
     # CRM: one card per client like the dashboard; the client's column is its first check (all its misses stay in its card)
     CRM_COL.clear()
     for m in sorted((m for m in rows if m["platform"] == "crm"), key=lambda m: m["check_no"]):
@@ -127,6 +145,17 @@ def card_key(m, backlog=False):
     return f"{b}|{c}|{k}"
 
 
+def person_place(m):
+    """The by-person boards: the same card as on the category board, in the column of whose miss it is."""
+    _, _, k = placement(m)
+    return "byp:" + m["category"], m["person"], f"{k}|{m['person']}"
+
+
+def person_key(m):
+    b, c, k = person_place(m)
+    return f"{b}|{c}|{k}"
+
+
 def plat_of_col(col):
     for k, v in PLAT.items():
         if col == v or col.startswith(v + " · "): return k
@@ -142,20 +171,28 @@ def desired():
         b, col, _ = placement(m, bl)
         cards.setdefault(card_key(m, bl), {"board": b, "col": col, "misses": [], "plat": m["platform"], "place": m["place"],
                                            "cat": m["category"]})["misses"].append(m)
+        if not bl and m["category"] in BY_PERSON:
+            b, col, _ = person_place(m)
+            cards.setdefault(person_key(m), {"board": b, "col": col, "misses": [], "plat": m["platform"], "place": m["place"],
+                                             "cat": m["category"]})["misses"].append(m)
     out = {}
     for key, c in cards.items():
         ms = sorted(c["misses"], key=lambda m: (m["check_no"], m["since"] or ""))
         n = len(ms)
-        counted = c["board"] != BACKLOG
+        counted = c["board"].startswith("cat:")
+        live = counted or c["board"].startswith("byp:")
         owners = sorted({who_short(m["owner"]) for m in ms} - {""})
         first = min((m["since"] for m in ms if m["since"]), default=None)
         days = (now - datetime.fromisoformat(first.replace("Z", "+00:00"))).days if first else 0
         checks = ", ".join(sorted({lab(m["check_no"]).replace("Check ", "") for m in ms}, key=lambda x: (len(x), x)))
         name = (re.sub(r"^.*?:\s+(?=\S)", "", ms[0]["title"], count=1) if c["plat"] == "todoist" else c["place"] or "Other")
         ttl = f"{short(esc(name), 95)}  ·  {n}  ·  checks {checks}  ·  {', '.join(owners[:2]) or 'Needs an owner'}"
+        if c["board"].startswith("byp:"):
+            where = PLAT.get(c["plat"], c["plat"]) + (" · " + c["place"] if c["plat"] == "todoist" else "")
+            ttl = f"{esc(short(where, 40))}  ·  {short(esc(name), 90)}  ·  {n}  ·  checks {checks}"
         tl = next((m["link"] for m in ms if m["platform"] == "todoist" and "/task/" in (m.get("link") or "")), None)
         dash = f"{SITE}/group?name={urllib.parse.quote(c['place'] or '')}"
-        lines = [f"**{n} {'miss' if n == 1 else 'misses'}{'' if counted else ' (old backlog, not counted)'}**  ·  "
+        lines = [f"**{n} {'miss' if n == 1 else 'misses'}{'' if live else ' (old backlog, not counted)'}**  ·  "
                  f"**Whose miss:** {', '.join(owners) or 'Needs an owner'}  ·  **Category:** {c['cat']}  ·  **Platform:** {PLAT.get(c['plat'], c['plat'])}  ·  "
                  f"**Open since:** {days} days", f"[Open on the dashboard]({dash})" + (f"  ·  [Open in Todoist]({tl})" if tl else ""), ""]
         for m in ms:
@@ -164,10 +201,12 @@ def desired():
             lines.append(f"- **{lab(m['check_no'])}** · {esc(short(m['title'], 150))}")
             lines.append(f"  whose miss: {esc(m['owner'] or '')} · since {since}{dup}")
             if m.get("detail"): lines.append(f"  {esc(short(m['detail'], 200))}")
+            if m.get("owner_why"): lines.append(f"  why this owner: {esc(short(m['owner_why'], 220))}")
+            lines.append(f"  [Why is this not done?]({SITE}/why?id={urllib.parse.quote(m['id'])})")
             if m.get("link") and m["platform"] == "crm": lines.append(f"  [CRM card]({m['link']})")
         desc = "\n".join(lines)
         if len(desc) > 15000: desc = desc[:14800] + f"\n\n(the list continues on the dashboard: {dash})"
-        prio = 4 if counted and days >= 3 else 3 if counted else 1          # Todoist 4 = red flag
+        prio = 4 if live and days >= 3 else 3 if live else 1          # Todoist 4 = red flag
         out[key] = {"board": c["board"], "col": c["col"], "cat": c["cat"], "plat": c["plat"], "content": ttl, "description": desc,
                     "priority": prio, "n": n, "counted": counted, "sort": (-n, name.lower())}
     # every platform shows on every category board, even with nothing in it
@@ -184,6 +223,7 @@ def desired():
     porder = list(PLAT)
     def col_key(board, col):
         if board == BACKLOG: return (0, -col_n[(board, col)], col)
+        if board.startswith("byp:"): return (1 if col == NO_OWNER else 0, -col_n[(board, col)], col)
         if board == OVERVIEW: return (cats.index(col) if col in cats else 99, 0, col)
         p = plat_of_col(col)
         return (porder.index(p) if p in porder else 9, -col_n[(board, col)], col)
@@ -192,7 +232,9 @@ def desired():
 
 def counts(rows, back):
     n = defaultdict(int)
-    for m in rows: n["cat:" + (m["category"] or "Unsorted")] += 1
+    for m in rows:
+        n["cat:" + (m["category"] or "Unsorted")] += 1
+        if (m["category"] or "Unsorted") in BY_PERSON: n["byp:" + m["category"]] += 1
     n[OVERVIEW] = len(rows)
     n[BACKLOG] = len(back)
     return n
@@ -301,12 +343,14 @@ def main(dry=False):
         byplat = defaultdict(int)
         for c_, n_ in bycol.items(): byplat[PLAT.get(plat_of_col(c_), c_)] += n_
         head = (f"Old backlog: {cnt[BACKLOG]} items, listed once for cleanup, not counted  ·  updated {now}" if k == BACKLOG else
+                f"{title(k)}: {cnt.get(k, 0)} not done  ·  " + "  ·  ".join(f"{c_} {n_}" for c_, n_ in sorted(bycol.items(), key=lambda x: col_key(k, x[0])))
+                + f"  ·  updated {now}" if k.startswith("byp:") else
                 f"{title(k)}: {cnt.get(k, 0)} not done  ·  " + "  ·  ".join(f"{pn} {byplat.get(pn, 0)}" for pn in PLAT.values()) + f"  ·  updated {now}")
         cols = "\n".join(f"- {c}: {n}" for c, n in sorted(bycol.items(), key=lambda x: col_key(k, x[0])))
         want[f"{k}|{SUMMARY}|summary"] = {"board": k, "col": SUMMARY, "cat": "", "plat": "", "priority": 1, "n": 0, "counted": False,
             "sort": (-10**9, ""), "content": head,
             "description": (f"**By column:**\n{cols}\n\nSame numbers as the dashboard's Not done page"
-                            + (f", category {title(k)}: {SITE}/?tab=all&cat={urllib.parse.quote(title(k))}" if k != BACKLOG else f": {SITE}/")
+                            + (f", category {k[4:]}: {SITE}/?tab=all&cat={urllib.parse.quote(k[4:])}" if k != BACKLOG else f": {SITE}/")
                             + "\nRed flag = open 3 days or more. Rewritten after every check run (every 30 min); do not edit.")}
     need = defaultdict(set)
     for v in want.values(): need[boards[v["board"]]].add(v["col"])
@@ -330,6 +374,7 @@ def main(dry=False):
         order_cmds.append(cmd("section_reorder", {"sections": [{"id": sections[pid][n], "section_order": i + 1} for i, n in enumerate(colorder[pid])]}))
         what = ("Every category at one glance: a card per platform with its count." if k == OVERVIEW else
                 "Old cards listed once for cleanup, not counted." if k == BACKLOG else
+                f"Everything not done for {k[4:]}, one column per person (whose miss). Same cards as the {k[4:]} board." if k.startswith("byp:") else
                 f"Everything not done for {title(k)}, every platform.")
         order_cmds.append(cmd("project_update", {"id": pid, "description":
             f"{what} Copied from the IFA monitoring dashboard's Not done page after every check run (every 30 min). "
@@ -400,6 +445,7 @@ def test():
         if k not in boards or proj.get(boards[k], {}).get("name") != want: fails.append(f"board name: want {want}, have {proj.get(boards.get(k), {}).get('name')}")
     found = defaultdict(int)
     grid = defaultdict(int)
+    persons = defaultdict(int)
     for m, bl in [(m, False) for m in rows] + [(m, True) for m in back]:
         b, col, _ = placement(m, bl)
         it = items.get(keys.get(card_key(m, bl)))
@@ -410,6 +456,16 @@ def test():
         if esc(short(m["title"], 150)) not in (it.get("description") or ""): fails.append("miss not written in the card: " + where); continue
         found[b] += 1
         if not bl: grid[(m["category"] or "Unsorted", m["platform"])] += 1
+        if not bl and m["category"] in BY_PERSON:
+            b2, col2, _ = person_place(m)
+            it2 = items.get(keys.get(person_key(m)))
+            w2 = f"{title(b2)} / {col2} / {m['place']} / {lab(m['check_no'])}"
+            if not it2: fails.append("no card: " + w2)
+            elif it2["project_id"] != boards.get(b2): fails.append("wrong board: " + w2)
+            elif secs.get(it2.get("section_id")) != col2: fails.append(f"wrong column ({secs.get(it2.get('section_id'))}): " + w2)
+            elif esc(short(m["title"], 150)) not in (it2.get("description") or ""): fails.append("miss not written in the card: " + w2)
+            else:
+                found[b2] += 1; persons[(b2, col2)] += 1
     # every platform column on every category board
     for c in categories():
         pid = boards.get("cat:" + c)
@@ -427,13 +483,14 @@ def test():
                 fails.append(f"Overview {c} / {mm.group(1)} says {mm.group(2)}")
     extra = [i for i in items.values() if i["project_id"] in boards.values() and i["id"] not in set(keys.values())]
     if extra: fails.append(f"{len(extra)} cards on the boards that this sync did not write")
-    print(f"{'Board':<26}{'dashboard':>10}{'found':>8}   " + "  ".join(f"{v:>9}" for v in PLAT.values()))
+    print(f"{'Board':<34}{'dashboard':>10}{'found':>8}   " + "  ".join(f"{v:>9}" for v in PLAT.values()))
     for k in BOARDS:
         if k == OVERVIEW: continue
-        line = f"{title(k):<26}{cnt.get(k, 0):>10}{found[k]:>8}   "
-        if k != BACKLOG: line += "  ".join(f"{grid[(title(k), p)]:>9}" for p in PLAT)
+        line = f"{title(k):<34}{cnt.get(k, 0):>10}{found[k]:>8}   "
+        if k.startswith("cat:"): line += "  ".join(f"{grid[(title(k), p)]:>9}" for p in PLAT)
+        if k.startswith("byp:"): line += "  ".join(f"{c_[:16]} {n_}" for (b_, c_), n_ in sorted(persons.items(), key=lambda x: -x[1]) if b_ == k)
         print(line)
-    print(f"{'Total counted':<26}{len(rows):>10}{sum(v for k, v in found.items() if k != BACKLOG):>8}")
+    print(f"{'Total counted':<34}{len(rows):>10}{sum(v for k, v in found.items() if k.startswith('cat:')):>8}")
     print(f"problems: {len(fails)}")
     for f in fails[:30]: print("  " + f)
     return not fails
