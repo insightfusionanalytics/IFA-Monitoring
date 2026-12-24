@@ -973,6 +973,9 @@ def checks_page(user, plat, res, q):
     out.append('</tbody></table></div></div>')
     return page("Checks", "".join(out), user, "checks", {"not_done": nd})
 
+CAT_CLS = {"Project Management": "c1", "Sales": "c2", "Hiring": "c3", "Hackathon": "c4", "Product Development": "c5",
+           "Management Tasks": "c6", "Finance & Legal": "c7", "Rest": "c8", "Unsorted": "c0"}
+
 def coverage_page(user, role, tab):
     s = coverage.summary()
     con2 = db()
@@ -980,88 +983,134 @@ def coverage_page(user, role, tab):
     nd = not_done_count()
     con2.close()
     t, rows = s["tot"], s["rows"]
-    out = ['<div class="head"><div><h1>What we read</h1><p>Every platform, group, chat and project the system reads, its category and its health. '
-           f'Updated {s["now"].astimezone(IST).strftime("%d %b, %H:%M")} IST.</p></div></div>']
+    upd = s["now"].astimezone(IST).strftime("%d %b, %H:%M")
+    out = [f'<div class="head"><div><h1>What we read</h1><p>Every platform, group, chat and project the system reads, its category and its health. '
+           f'Updated {upd} IST.</p></div></div>']
     out.append('<div class="grid g4">')
-    out.append(stat(f'{t["sources_ok"]} of {t["sources"]}', "Sources sending data", "", "ok" if t["sources_ok"] == t["sources"] else "late"))
+    out.append(stat(f'{t["sources_ok"]} of {t["sources"]}', "Sources sending data", "WhatsApp, Telegram, Todoist, Upwork", "ok" if t["sources_ok"] == t["sources"] else "late"))
     out.append(stat(f'{t["expected_ok"]} of {t["expected"]}', "Checklist places covered", f'{t["checks_covered"]} of {t["checks"]} checks'))
     out.append(stat(t["reading"], "Places being read", f'{t["active"]} active in the last 14 days'))
     out.append(stat(t["decide"] + t["bad"], "Need attention", "not read, or not sorted", "late" if t["decide"] + t["bad"] else "ok", "/coverage?tab=decide"))
     out.append('</div>')
-    probs = [f'<b>{E(h["label"])}</b>: {E(h["why"])}' for h in s["health"] if not h["ok"]]
-    probs += [f'<b>{E(e["name"])}</b>: {E(e["text"])}' for e in s["expected"] if e["state"] == "bad"]
-    probs += [f'<b>{E(r["name"])}</b> ({E(r["platform"].title())}): {E(r["status_text"])}' for r in rows if r["status"] == "bad"]
+    probs = [(h["label"], h["why"]) for h in s["health"] if not h["ok"]]
+    probs += [(e["name"], e["text"]) for e in s["expected"] if e["state"] == "bad"]
+    probs += [(f'{r["name"]} ({r["platform"].title()})', r["status_text"]) for r in rows if r["status"] == "bad"]
     if probs:
-        out.append('<div class="alert"><b>Not being read right now</b><ul style="margin:6px 0 0;padding-left:18px">' + "".join(f"<li>{p}</li>" for p in probs) + '</ul></div>')
-    out.append(f'<div class="card"><div class="sec-head">{ICON["home"]}<h2>Sources</h2></div><div class="tbl-wrap"><table><thead><tr><th>Platform</th>'
-               '<th>Status</th><th>Last data</th><th class="r">Saved</th><th class="hide-sm">Last run</th></tr></thead><tbody>')
+        out.append(f'<div class="cv-alert">{ICON["alert"]}<div><b>Not being read right now</b>'
+                   + "".join(f'<div class="cv-alert-row"><span>{E(a_)}</span><span class="mut">{E(b_)}</span></div>' for a_, b_ in probs) + '</div></div>')
+    # sources and checklist side by side
+    out.append('<div class="cv-two">')
+    out.append(f'<div class="card"><div class="sec-head">{ICON["home"]}<h2>Sources</h2><span class="hint">what each feed last sent</span></div><div class="cv-src">')
     for h in s["health"]:
         n = s["counts"][h["platform"]]
         unit = "open tasks" if h["platform"] == "todoist" else "messages"
-        out.append(f'<tr><td><b>{E(h["label"])}</b></td><td><span class="chip {"ok" if h["ok"] else "late"}">{"Receiving" if h["ok"] else "Problem"}</span></td>'
-                   f'<td>{E(h["ago"])}</td><td class="r num">{n:,} {unit}</td><td class="small mut hide-sm">{E(h["why"] or h["detail"])}</td></tr>')
-    out.append('</tbody></table></div></div>')
-    out.append(f'<div class="card"><div class="sec-head">{ICON["card"]}<h2>Checklist places (phase 1)</h2></div><div class="tbl-wrap"><table>'
-               '<thead><tr><th>Checklist place</th><th class="r">Checks</th><th>Status</th><th class="hide-sm">Found</th></tr></thead><tbody>')
+        out.append(f'<div class="cv-src-tile {"ok" if h["ok"] else "bad"}"><div class="cv-src-top"><span class="cv-ico">{ICON[PICON.get(h["platform"], "file")]}</span>'
+                   f'<b>{E(h["label"])}</b><span class="chip {"ok" if h["ok"] else "late"}"><i class="cv-dot"></i>{"Receiving" if h["ok"] else "Problem"}</span></div>'
+                   f'<div class="cv-src-num">{n:,} <span>{unit}</span></div><div class="cv-src-meta">Last data {E(h["ago"])}</div>'
+                   f'<div class="cv-src-why" title="{E(h["why"] or h["detail"])}">{E(h["why"] or h["detail"])}</div></div>')
+    out.append('</div></div>')
+    exp = [e for e in s["expected"]]
+    live = [e for e in exp if e["state"] != "off"]
+    okn = sum(e["state"] == "ok" for e in live)
+    pct = int(100 * okn / len(live)) if live else 0
     stc = {"ok": "ok", "bad": "late", "decide": "warn", "off": "grey"}
-    for e in s["expected"]:
-        found = ", ".join(e["found"][:6]) + (f" and {len(e['found']) - 6} more" if len(e["found"]) > 6 else "")
-        out.append(f'<tr><td>{E(e["name"])}</td><td class="r num">{e["checks"]}</td><td><span class="chip {stc.get(e["state"], "grey")}">{E(e["text"])}</span></td>'
-                   f'<td class="small mut hide-sm">{E(found) or "–"}</td></tr>')
-    out.append('</tbody></table></div></div>')
-    tabs = [("all", "All"), ("unsorted_cat", "No category"), ("decide", "Needs a decision"), ("bad", "Not read"), ("whatsapp", "WhatsApp"),
+    out.append(f'<div class="card"><div class="sec-head">{ICON["card"]}<h2>Checklist places</h2><span class="pill">{okn} of {len(live)}</span>'
+               f'<span class="hint">phase 1</span></div><div class="cv-prog"><div style="width:{pct}%"></div></div><div class="cv-exp">')
+    for e in sorted(exp, key=lambda e: {"bad": 0, "decide": 1, "ok": 2, "off": 3}[e["state"]]):
+        found = e["found"]
+        body = ("".join(f'<span class="cv-tag">{E(x)}</span>' for x in found) if found else '<span class="mut">Nothing found</span>')
+        out.append(f'<details class="cv-exp-row"><summary><span class="cv-exp-name">{E(e["name"])}</span>'
+                   f'<span class="cv-exp-n" title="checks">{e["checks"]} checks</span>'
+                   f'<span class="chip {stc.get(e["state"], "grey")}">{E(e["text"])}</span><span class="caret"></span></summary>'
+                   f'<div class="cv-tags">{body}</div></details>')
+    out.append('</div></div></div>')
+    # every place
+    tabs = [("all", "All"), ("bad", "Not read"), ("decide", "Needs a decision"), ("unsorted_cat", "No category"), ("whatsapp", "WhatsApp"),
             ("telegram", "Telegram"), ("todoist", "Todoist"), ("upwork", "Upwork"), ("off", "Left out")]
     pick = {"unsorted_cat": lambda r: r["status"] != "off" and catmap.get((r["platform"], r["key"]), ("Unsorted",))[0] == "Unsorted",
             "all": lambda r: r["status"] != "off", "decide": lambda r: r["status"] == "decide", "bad": lambda r: r["status"] == "bad",
             "off": lambda r: r["status"] == "off"}
-    f = pick.get(tab, lambda r, tab=tab: r["platform"] == tab)
-    sel = [r for r in rows if f(r)]
+    fn = lambda k: pick.get(k, lambda r, k=k: r["platform"] == k)
+    sel = [r for r in rows if fn(tab)(r)]
     order = {"bad": 0, "decide": 1, "ok": 2, "quiet": 3, "off": 4}
+    grp = {"bad": "Not being read", "decide": "Needs a decision", "ok": "Reading", "quiet": "Inactive (listed, not checked)", "off": "Left out"}
     sel.sort(key=lambda r: (order[r["status"]], r["platform"], -(coverage._t(r["last"]).timestamp() if coverage._t(r["last"]) else 0)))
     chip = {"ok": "ok", "quiet": "grey", "decide": "warn", "bad": "late", "off": "grey"}
-    out.append(f'<div class="card"><div class="sec-head">{ICON["eye"]}<h2>Every place</h2><span class="pill">{len(sel)}</span></div>'
-               '<div class="pad" style="padding-bottom:4px"><div class="tabs wrap">' +
-               "".join(f'<a class="{"on" if k == tab else ""}" href="/coverage?tab={k}">{E(v)}</a>' for k, v in tabs) + '</div></div>')
-    out.append('<div class="tbl-wrap"><table><thead><tr><th>Place</th><th>Platform</th><th>Category › project</th><th>Type</th><th>Status</th>'
-               '<th class="hide-sm">Last activity</th><th class="r hide-sm">Saved</th></tr></thead><tbody>')
-    for r in sel[:600]:
+    out.append(f'<div class="card cv-places"><div class="sec-head">{ICON["eye"]}<h2>Every place</h2><span class="pill">{len(sel)}</span>'
+               '<span class="hint">open a row to change its category, project or type</span></div>')
+    out.append('<div class="cv-bar"><div class="cv-seg">' + "".join(
+        f'<a class="{"on" if k == tab else ""}" href="/coverage?tab={k}">{E(v)}<span>{sum(1 for r in rows if fn(k)(r))}</span></a>' for k, v in tabs)
+        + '</div><input id="cvq" type="search" placeholder="Search place, category or project" oninput="cvf(this.value)"></div>')
+    out.append('<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>Place</th><th>Platform</th><th>Category › project</th>'
+               '<th>Type</th><th>Status</th><th class="hide-sm">Last activity</th><th class="r hide-sm">Saved</th>'
+               + ('<th></th>' if role == "admin" else '') + '</tr></thead><tbody>')
+    ncol = 8 if role == "admin" else 7
+    cur_g = None
+    for i, r in enumerate(sel[:600]):
+        if r["status"] != cur_g:
+            cur_g = r["status"]
+            gn = sum(1 for x in sel if x["status"] == cur_g)
+            out.append(f'<tr class="cv-grp"><td colspan="{ncol}"><div class="cv-grp-in"><span class="chip {chip[cur_g]}"><i class="cv-dot"></i>{E(grp[cur_g])}</span>'
+                       f'<span class="mut small">{gn} {"place" if gn == 1 else "places"}</span></div></td></tr>')
         kinds = coverage.KINDS[r["platform"]]
-        if role == "admin" and r["kind"] != "archived":
-            cur = r["kind"] if any(r["kind"] == k for k, _ in kinds) else ""
-            opts = ('<option value="">Choose…</option>' if not cur else "") + "".join(
-                f'<option value="{k}"{" selected" if k == cur else ""}>{E(v)}</option>' for k, v in kinds)
-            typ = (f'<form method="post" action="/place" class="catform"><input type="hidden" name="platform" value="{E(r["platform"])}">'
-                   f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
-                   f'<select name="kind" onchange="this.form.submit()">{opts}</select></form>')
-        else:
-            typ = E(dict(kinds).get(r["kind"], r["kind"] or "–"))
         cat, proj, why, by = catmap.get((r["platform"], r["key"]), ("Unsorted", "", "", ""))
-        if role == "admin":
-            copts = "".join(f'<option{" selected" if c == cat else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
-            catcell = (f'<form method="post" action="/place_cat" class="catform">'
-                       f'<input type="hidden" name="platform" value="{E(r["platform"])}"><input type="hidden" name="key" value="{E(r["key"])}">'
-                       f'<input type="hidden" name="tab" value="{E(tab)}"><select name="category">{copts}</select>'
-                       f'<input type="text" name="project" value="{E(proj or "")}" placeholder="Project">'
-                       f'<button class="btn sm ghost">Save</button></form><span class="mut small">{E("set by admin" if by == "admin" else why or "")}</span>')
-        else:
-            catcell = f'{E(cat or "")}{" › " + E(proj) if proj else ""}'
+        tname = dict(kinds).get(r["kind"], "")
         if r["platform"] == "todoist":
             saved = f'{r["open_tasks"] or 0} open tasks'
         elif r["n_all"] is None:
             saved = "–"
         else:
-            saved = f'{r["n_all"]:,}' + (f' ({r["n_today"]} today)' if r["n_today"] else "")
-        extra = ""
-        if r["platform"] == "whatsapp" and not r["info"].get("is_group", True): extra = '<span class="mut small">direct chat</span>'
-        if r["platform"] == "upwork" and r["info"].get("topic"): extra = f'<span class="mut small">{E(r["info"]["topic"][:90])}</span>'
-        out.append(f'<tr><td><b>{E(r["name"] or r["key"])}</b>{" <span class=\"chip info\">New</span>" if r["new"] else ""}{extra}</td>'
-                   f'<td>{E(PLAT.get(r["platform"], r["platform"]))}</td><td>{catcell}</td><td>{typ}</td><td><span class="chip {chip[r["status"]]}">{E(r["status_text"])}</span></td>'
-                   f'<td class="small mut hide-sm">{E(r["last_ago"])}</td><td class="r num small hide-sm">{E(saved)}</td></tr>')
+            saved = f'{r["n_all"]:,}' + (f' <span class="mut">· {r["n_today"]} today</span>' if r["n_today"] else "")
+        sub = ""
+        if r["platform"] == "whatsapp" and not r["info"].get("is_group", True): sub = "Direct chat"
+        if r["platform"] == "upwork" and r["info"].get("topic"): sub = r["info"]["topic"][:90]
+        if why or by == "admin": sub = (sub + " · " if sub else "") + ("set by admin" if by == "admin" else why)
+        catc = (f'<span class="cv-cat {CAT_CLS.get(cat, "c8")}">{E(cat or "Unsorted")}</span>'
+                + (f'<div class="cv-proj">{E(proj)}</div>' if proj else ""))
+        edit = ""
+        if role == "admin" and r["kind"] != "archived":
+            edit = f'<td class="r"><button type="button" class="btn sm ghost" onclick="cve({i})">Edit</button></td>'
+        out.append(f'<tr class="cv-row" data-i="{i}"><td><div class="cv-name">{E(r["name"] or r["key"])}'
+                   f'{" <span class=\"chip info\">New</span>" if r["new"] else ""}</div>'
+                   + (f'<div class="cv-sub">{E(sub)}</div>' if sub else "") + '</td>'
+                   f'<td><span class="cv-plat">{ICON[PICON.get(r["platform"], "file")]}{E(PLAT.get(r["platform"], r["platform"]))}</span></td>'
+                   f'<td>{catc}</td><td>{E(tname) if tname else "<span class=mut>Not set</span>"}</td>'
+                   f'<td><span class="chip {chip[r["status"]]}" title="{E(r["status_text"])}"><i class="cv-dot"></i>{E(short_status(r))}</span></td>'
+                   f'<td class="small mut hide-sm">{E(r["last_ago"])}</td><td class="r num small hide-sm">{saved}</td>{edit}</tr>')
+        if edit:
+            cur = r["kind"] if any(r["kind"] == k for k, _ in kinds) else ""
+            topts = ('<option value="">Choose…</option>' if not cur else "") + "".join(
+                f'<option value="{k}"{" selected" if k == cur else ""}>{E(v)}</option>' for k, v in kinds)
+            copts = "".join(f'<option{" selected" if c == cat else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
+            hid = (f'<input type="hidden" name="platform" value="{E(r["platform"])}"><input type="hidden" name="key" value="{E(r["key"])}">'
+                   f'<input type="hidden" name="tab" value="{E(tab)}">')
+            out.append(f'<tr class="cv-edit" id="cve{i}" hidden><td colspan="{ncol}"><div class="cv-edit-box">'
+                       f'<div class="cv-edit-why">{E(r["status_text"])}</div>'
+                       f'<form method="post" action="/place_cat" class="cv-form">{hid}<label>Category<select name="category">{copts}</select></label>'
+                       f'<label>Project<input type="text" name="project" value="{E(proj or "")}" placeholder="Project name"></label>'
+                       f'<button class="btn sm">Save category</button></form>'
+                       f'<form method="post" action="/place" class="cv-form">{hid}<label>Type<select name="kind">{topts}</select></label>'
+                       f'<button class="btn sm ghost">Save type</button></form></div></td></tr>')
     if len(sel) > 600:
-        out.append(f'<tr><td colspan="7" class="mut">and {len(sel) - 600} more</td></tr>')
+        out.append(f'<tr><td colspan="{ncol}" class="mut">and {len(sel) - 600} more: narrow with the tabs above</td></tr>')
+    if not sel:
+        out.append(f'<tr><td colspan="{ncol}"><div class="empty">Nothing here.</div></td></tr>')
     out.append('</tbody></table></div></div><p class="mut small" style="margin-top:14px">Inactive places are listed but not checked. '
                '“Not IFA work” places are left out on purpose. Every change is logged.</p>')
+    out.append("<script>function cve(i){const e=document.getElementById('cve'+i);e.hidden=!e.hidden;"
+               "document.querySelector('.cv-row[data-i=\"'+i+'\"]').classList.toggle('open',!e.hidden)}\n"
+               "function cvf(q){q=q.trim().toLowerCase();document.querySelectorAll('.cv-row').forEach(r=>{const h=!q||r.textContent.toLowerCase().includes(q);"
+               "r.style.display=h?'':'none';const e=document.getElementById('cve'+r.dataset.i);if(e&&!h)e.hidden=true});"
+               "document.querySelectorAll('.cv-grp').forEach(g=>g.style.display=q?'none':'')}</script>")
     return page("What we read", "".join(out), user, "coverage", {"not_done": nd})
+
+def short_status(r):
+    t_ = r["status_text"]
+    if t_.startswith("Needs a label"): return "Needs a label"
+    if t_.startswith("Labelled, not watched"): return "Not watched"
+    if t_.startswith("Inactive"): return "Inactive"
+    if t_.startswith("Reading,"): return "Reading"
+    return t_ if len(t_) <= 28 else t_[:27] + "…"
 
 # ---------- server ----------
 class H(BaseHTTPRequestHandler):
