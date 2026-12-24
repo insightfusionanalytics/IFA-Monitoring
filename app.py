@@ -334,7 +334,7 @@ def misses_page(user, role, tab, catf="all"):
     mins = int((datetime.now(timezone.utc) - coverage._t(d.rr["at"])).total_seconds() // 60) if d.rr else None
     when = "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
     out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
-           f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>']
+           f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a></div></div>']
     if d.health:
         out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault, not a person\'s miss.</b> Silent feeds: '
                    + ", ".join(f'{E(h["label"])} ({E(h["ago"])})' for h in d.health) + '. The list may be incomplete. <a href="/coverage">What we read</a></div></div>')
@@ -644,9 +644,9 @@ def v1_page(user, c):
                   "function ckq(){ckapply()}</script>")
     when = (coverage._t(d.rr["at"]).astimezone(IST).strftime("%d %b, %H:%M") + " IST") if d.rr else "not yet"
     head = (f'<div class="head"><div><h1>V1 checks</h1><p class="ref">{ICON["refresh"]}Updated {E(when)}. Refreshes every 30 min. Read only.</p></div>'
-            f'<div class="tools"><a class="btn ghost" href="/v1/checks.csv">{ICON["file"]}Download CSV</a>'
-            f'<a class="btn ghost" href="/v1/checks.csv?what=summary">{ICON["file"]}CSV per check</a>'
-            f'<a class="btn ghost" href="/v1/report">{ICON["file"]}Daily report</a></div></div>')
+            f'<div class="tools"><a class="btn ghost" href="/v1/checks.pdf">{ICON["file"]}All items (PDF)</a>'
+            f'<a class="btn ghost" href="/v1/checks.pdf?what=summary">{ICON["file"]}Per check (PDF)</a>'
+            f'<a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a></div></div>')
     return page("V1 checks", head + faults + nav + body, user, "v1")
 
 
@@ -957,7 +957,7 @@ def team_page(user):
     mx = max([len(p["overdue"]) + len(p["today"]) + len(p["later"]) + len(p["nodate"]) for p in people.values()] or [1])
     body = [f'<div class="head"><div><h1>Team today</h1><p>Each person\'s open Todoist cards, by who they are assigned to: overdue first, then due today '
             f'(the two views agreed on 22 Dec). Cards in a Completed column are left out. {E(datetime.strptime(today, "%Y-%m-%d").strftime("%d %b %Y"))}.</p></div>'
-            f'<div class="tools"><a class="btn ghost" href="/team.txt">{ICON["file"]}Daily summary (text)</a></div></div>']
+            f'<div class="tools"><a class="btn ghost" href="/team.pdf">{ICON["file"]}Team summary (PDF)</a></div></div>']
     body.append('<div class="grid g4">' + stat(len(people), "People with open cards", "from Todoist assignees")
                 + stat(tot("overdue"), "Overdue cards", "highest priority", "late" if tot("overdue") else "ok")
                 + stat(tot("today"), "Due today", "next priority")
@@ -978,7 +978,7 @@ def team_page(user):
                     f'<td class="r num"><b class="{"tm-red" if o else "mut"}">{o}</b></td><td class="r num"><b class="{"tm-amber" if t_ else "mut"}">{t_}</b></td>'
                     f'<td class="r num mut">{l_}</td><td class="r num"><span class="chip info">{misses.get(who, 0)}</span></td>'
                     f'<td class="hide-sm"><div class="tm-top">' + "".join(f'<span class="cv-tag" title="{E(k or "No project")}">{E(k or "No project")} <b>{v}</b></span>' for k, v in top) + '</div></td>'
-                    f'<td class="r"><a class="btn sm ghost" href="/team.txt?p={urllib.parse.quote(who)}">Text</a></td></tr>')
+                    f'<td class="r"><a class="btn sm ghost" href="/team.pdf?p={urllib.parse.quote(who)}">PDF</a></td></tr>')
     body.append('</tbody></table></div></div>')
     # one section per person
     def table(items, cls):
@@ -997,7 +997,7 @@ def team_page(user):
                     f'<span class="tm-pills"><span class="chip late">{o} overdue</span><span class="chip warn">{t_} due today</span><span class="chip grey">{l_} later</span></span>'
                     f'<span class="caret"></span></summary><div class="tm-body">'
                     f'<div class="tm-projs"><span class="mut small">Working on</span>{projs or "<span class=mut>nothing assigned</span>"}'
-                    f'<a class="tm-txt" href="/team.txt?p={urllib.parse.quote(who)}">{ICON["file"]}Text summary to send</a></div>'
+                    f'<a class="tm-txt" href="/team.pdf?p={urllib.parse.quote(who)}">{ICON["file"]}Download PDF</a></div>'
                     + (f'<div class="tm-sec"><h3><i class="tm-dot l"></i>Overdue <span>{o}</span></h3>{table(p["overdue"], "late")}</div>' if o else "")
                     + (f'<div class="tm-sec"><h3><i class="tm-dot t"></i>Due today <span>{t_}</span></h3>{table(p["today"], "warn")}</div>' if t_ else "")
                     + (f'<details class="tm-sec tm-later"><summary><h3><i class="tm-dot g"></i>Later or no date <span>{l_}</span></h3></summary>{table(later, "grey")}</details>' if l_ else "")
@@ -1309,6 +1309,21 @@ class H(BaseHTTPRequestHandler):
             return self.send(200, team_text(q.get("p")), "text/plain; charset=utf-8")
         if url.path == "/v1/report":
             return self.send(200, v1_report(), "text/plain; charset=utf-8")
+        if url.path in ("/v1/report.pdf", "/team.pdf", "/v1/checks.pdf"):
+            import pdfreport
+            day = datetime.now(IST).strftime("%Y-%m-%d")
+            if url.path == "/v1/report.pdf":
+                d = v1_data(); con = db(); getcat = v1_category(con); con.close()
+                body, fn = pdfreport.daily(d, not_done_rows(d), getcat, PLAT, d.v1.LABEL, clean, IST, coverage._t, list(categorize.CATEGORIES)), f"ifa-daily-report-{day}.pdf"
+            elif url.path == "/team.pdf":
+                who = (q.get("p") or "")[:80]
+                body = pdfreport.team(*team_data(), only=who or None)
+                fn = f"ifa-team-{re.sub(r'[^A-Za-z0-9]+', '-', who).strip('-').lower() + '-' if who else ''}{day}.pdf"
+            else:
+                what = "summary" if q.get("what") == "summary" else "items"
+                d = v1_data()
+                body, fn = pdfreport.checks(d, what, PLAT, d.v1.LABEL, clean, IST, coverage._t), f"ifa-checks-{'per-check' if what == 'summary' else 'all-items'}-{day}.pdf"
+            return self.send(200, body, "application/pdf", {"Content-Disposition": f'attachment; filename="{fn}"'})
         if url.path == "/checks":
             return self.send(200, checks_page(u, q.get("p", "all"), q.get("r", "all"), q.get("q", "").strip()[:80]))
         if url.path == "/coverage":
