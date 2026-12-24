@@ -642,20 +642,21 @@ def label_form(r, labels, back, cat=True):
             + f'<select name="label">{lopts}</select><button class="btn sm">Save</button></form>')
 
 def labels_card(labels, counts, back):
-    rows = "".join(f'<div class="crow2"><div>{label_chip(n, labels)} <span class="mut small">used on {counts.get(n, 0)}</span></div>'
-                   f'<details class="chg"><summary>Edit</summary><form method="post" action="/labels" class="inl">'
+    rows = "".join(f'<div class="sr-lab"><div class="sr-lab-top">{label_chip(n, labels)}<span class="mut small">used on {counts.get(n, 0)}</span>'
+                   f'<button type="button" class="linkbtn small" onclick="this.closest(\'.sr-lab\').classList.toggle(\'open\')">Edit</button></div>'
+                   f'<form method="post" action="/labels" class="sr-lab-form">'
                    f'<input type="hidden" name="old" value="{E(n)}"><input type="hidden" name="back" value="{E(back)}">'
-                   f'<input name="name" value="{E(n)}" maxlength="40" required><select name="color">'
+                   f'<input type="text" name="name" value="{E(n)}" maxlength="40" required><select name="color">'
                    + "".join(f'<option{" selected" if k == col else ""}>{k}</option>' for k in LABEL_COLORS)
                    + f'</select><button class="btn sm" name="do" value="save">Save</button>'
                    f'<button class="btn sm danger" name="do" value="delete" onclick="return confirm(\'Delete this label? It is taken off every chat that has it.\')">Delete</button>'
-                   f'</form></details></div>' for n, col in labels.items())
-    add = (f'<form method="post" action="/labels" class="inl" style="padding:12px 18px"><input type="hidden" name="do" value="add">'
-           f'<input type="hidden" name="back" value="{E(back)}"><input name="name" placeholder="New label" maxlength="40" required>'
-           '<select name="color">' + "".join(f'<option>{k}</option>' for k in LABEL_COLORS) + '</select><button class="btn sm">Add label</button></form>')
-    return (f'<details class="card catgrp"><summary class="sec-head">{ICON["tag"] if "tag" in ICON else ""}<h2>Labels</h2><span class="pill">{len(labels)}</span>'
-            f'<span class="hint">admins: create, rename, recolour or delete; shown on the dashboard only, never written to Todoist or WhatsApp</span></summary>'
-            f'<div>{rows or "<div class=empty>No labels yet.</div>"}{add}</div></details>')
+                   f'</form></div>' for n, col in labels.items())
+    add = (f'<form method="post" action="/labels" class="sr-add"><input type="hidden" name="do" value="add">'
+           f'<input type="hidden" name="back" value="{E(back)}"><input type="text" name="name" placeholder="New label" maxlength="40" required>'
+           '<select name="color">' + "".join(f'<option>{k}</option>' for k in LABEL_COLORS) + '</select><button class="btn sm">Add</button></form>')
+    return (f'<div class="card"><div class="sec-head">{ICON["tag"]}<h2>Labels</h2><span class="pill">{len(labels)}</span></div>'
+            f'<p class="mut small sr-note">Shown on the dashboard only, never written to Todoist or WhatsApp. Admins can add, rename, recolour or delete.</p>'
+            f'<div class="sr-labs">{rows or "<div class=empty>No labels yet.</div>"}</div>{add}</div>')
 
 def sort_page(user, role, tab):
     con = db()
@@ -666,47 +667,84 @@ def sort_page(user, role, tab):
         last[r[0]] = (r[1] or "")[:220]
     labels = get_labels(con)
     con.close()
+    admin = role == "admin"
     todo = [r for r in rows if (r["category"] or "Unsorted") == "Unsorted" and r["platform"] in ("whatsapp", "telegram")]
     opts = lambda cur: "".join(f'<option{" selected" if c == cur else ""}>{E(c)}</option>' for c in categorize.CATEGORIES)
     lopts = lambda cur: '<option value="">No label</option>' + "".join(f'<option value="{E(l)}"{" selected" if l == (cur or "") else ""}>{E(l)}</option>' for l in labels)
-    def form(r, btn="Save"):
-        return (f'<form method="post" action="/sort" class="inl"><input type="hidden" name="platform" value="{E(r["platform"])}">'
+    def form(r, btn="Save", cls="sr-form"):
+        return (f'<form method="post" action="/sort" class="{cls}"><input type="hidden" name="platform" value="{E(r["platform"])}">'
                 f'<input type="hidden" name="key" value="{E(r["key"])}"><input type="hidden" name="tab" value="{E(tab)}">'
-                f'<select name="category">{opts(r["category"] or "Unsorted")}</select><select name="label">{lopts(r["label"])}</select>'
+                f'<select name="category" title="Category">{opts(r["category"] or "Unsorted")}</select><select name="label" title="Label">{lopts(r["label"])}</select>'
                 f'<button class="btn sm">{btn}</button></form>')
     gl = lambda r: f'/group?p={E(r["platform"])}&k={urllib.parse.quote(r["key"])}'
-    ask = "".join(f'<div class="row"><div class="av pl">{ICON[PICON.get(r["platform"], "file")]}</div><div><div class="who"><span>'
-                  f'<a class="plink" href="{gl(r)}">{E(r["name"])}</a></span></div><div class="line2 small">{E(last.get(r["key"], "") or "No messages since 1 Dec")}</div>'
-                  f'</div><div class="side-r">{form(r)}</div></div>' for r in todo)
+    plat = lambda p: f'<span class="cv-plat">{ICON[PICON.get(p, "file")]}{E(PLAT.get(p, p))}</span>'
     by_p = {}
     for r in rows: by_p.setdefault(r["platform"], []).append(r)
     plats = [p for p in ("whatsapp", "upwork", "todoist", "telegram") if p in by_p]
     tab = tab if tab in plats else plats[0]
-    src = lambda r: {"admin": "set by an admin", "list": "Anmol's client list"}.get(r["cat_by"] or "", r["cat_reason"] or "automatic")
-    groups = ""
-    shown = [r for r in by_p.get(tab, []) if (r["category"] or "Unsorted") != "Unsorted"]
-    for cat in categorize.CATEGORIES:
-        inc = [r for r in shown if r["category"] == cat]
-        if not inc: continue
-        items = "".join(f'<div class="crow2"><div><a class="plink" href="{gl(r)}">{E(r["name"])}</a>'
-                        + (" " + label_chip(r["label"], labels) if r.get("label") else "")
-                        + f'<div class="mut small">{E(src(r))}</div></div><details class="chg"><summary>Change</summary>{form(r)}</details></div>' for r in inc)
-        groups += (f'<details class="card catgrp"{" open" if len(inc) <= 25 else ""}><summary class="sec-head"><h2>{E(cat)}</h2><span class="pill">{len(inc)}</span>'
-                   f'<span class="hint">{E(PLAT.get(tab, tab))}</span></summary><div>{items}</div></details>')
+    src = lambda r: {"admin": "Set by an admin", "list": "Anmol's client list"}.get(r["cat_by"] or "", r["cat_reason"] or "Automatic")
     n_auto = sum(1 for r in rows if (r["cat_by"] or "auto") == "auto" and r["category"] not in (None, "Unsorted"))
     n_list = sum(1 for r in rows if r["cat_by"] == "list"); n_admin = sum(1 for r in rows if r["cat_by"] == "admin")
-    body = (f'<div class="head"><div><h1>Categories</h1><p>Every chat, room and Todoist board is sorted automatically from its name, its messages '
-            f'and Anmol\'s client list. Only the ones the system is not sure about wait for you; your answer is saved and never asked again.</p></div></div>'
-            + '<div class="grid g4">' + stat(len(rows), "Places", "chats, rooms and boards")
-            + stat(n_auto, "Sorted automatically", "from names and messages", "ok") + stat(n_list + n_admin, "Confirmed", f"{n_list} from Anmol's list, {n_admin} by an admin")
-            + stat(len(todo), "Waiting for you", "not clear enough to sort", "late" if todo else "ok") + '</div>'
-            + (labels_card(labels, {l: sum(1 for r in rows if r.get("label") == l) for l in labels}, f"/sort?tab={tab}") if role == "admin" else "")
-            + (f'<details class="card catgrp"><summary class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2><span class="pill">{len(todo)}</span>'
-               f'<span class="hint">the system was not sure about these: click to open</span></summary><div class="rows">{ask}</div></details>' if todo else
-               '<div class="card"><div class="empty">Nothing waiting: every place is sorted.</div></div>')
-            + '<div class="tabs" style="margin:6px 0 14px">' + "".join(f'<a class="{"on" if p == tab else ""}" href="/sort?tab={p}">{E(PLAT.get(p, p))} '
-                                                                       f'({len(by_p[p])})</a>' for p in plats) + '</div>' + groups)
-    return page("Categories", body, user, "sort", {"to_sort": len(todo)})
+    out = [f'<div class="head"><div><h1>Categories</h1><p>Every chat, room and Todoist board is sorted automatically from its name, its messages '
+           f'and Anmol\'s client list. Only the ones the system is not sure about wait for you; your answer is saved and never asked again.</p></div></div>'
+           + '<div class="grid g4">' + stat(len(rows), "Places", "chats, rooms and boards")
+           + stat(n_auto, "Sorted automatically", "from names and messages", "ok") + stat(n_list + n_admin, "Confirmed", f"{n_list} from Anmol's list, {n_admin} by an admin")
+           + stat(len(todo), "Waiting for you", "not clear enough to sort", "late" if todo else "ok", "#wait") + '</div>']
+    # waiting + labels side by side
+    out.append(f'<div class="sr-two{"" if admin else " one"}"><div class="card" id="wait"><div class="sec-head">{ICON["alert"]}<h2>Waiting for your decision</h2>'
+               f'<span class="pill">{len(todo)}</span><span class="hint">the system was not sure: pick a category and save</span></div>')
+    if todo:
+        out.append('<div class="sr-wait"><table class="cv-tbl"><thead><tr><th>Place</th><th>' + ("Category and label" if admin else "") + '</th></tr></thead><tbody>')
+        for r in todo:
+            msg = last.get(r["key"], "") or "No messages since 1 Dec"
+            out.append(f'<tr><td><div class="sr-pl">{plat(r["platform"])}</div><a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a><div class="cv-sub" title="{E(msg)}">{E(msg)}</div></td>'
+                       f'<td class="r">{form(r) if admin else ""}</td></tr>')
+        out.append('</tbody></table></div>')
+    else:
+        out.append('<div class="empty">Nothing waiting: every place is sorted.</div>')
+    out.append('</div>')
+    if admin:
+        out.append(labels_card(labels, {l: sum(1 for r in rows if r.get("label") == l) for l in labels}, f"/sort?tab={tab}"))
+    out.append('</div>')
+    # sorted places for the chosen platform
+    shown = [r for r in by_p.get(tab, []) if (r["category"] or "Unsorted") != "Unsorted"]
+    cats = [(c, [r for r in shown if r["category"] == c]) for c in categorize.CATEGORIES]
+    cats = [(c, inc) for c, inc in cats if inc]
+    out.append(f'<div class="card cv-places"><div class="sec-head">{ICON["tag"]}<h2>Sorted places</h2><span class="pill">{len(shown)}</span>'
+               f'<span class="hint">{E(PLAT.get(tab, tab))}: every sorted chat, room or board by category</span></div>')
+    out.append('<div class="cv-bar"><div class="cv-seg">' + "".join(
+        f'<a class="{"on" if p == tab else ""}" href="/sort?tab={p}">{E(PLAT.get(p, p))}<span>{len(by_p[p])}</span></a>' for p in plats)
+        + '</div><input id="cvq" type="search" placeholder="Search name, label or category" oninput="srf(this.value)"></div>')
+    out.append('<div class="sr-cats">' + "".join(f'<a class="cv-cat {CAT_CLS.get(c, "c8")}" href="#cat{i}" onclick="srg({i},1)">{E(c)} <b>{len(inc)}</b></a>'
+                                                 for i, (c, inc) in enumerate(cats)) + '</div>')
+    ncol = 4 if admin else 3
+    out.append('<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>Place</th><th>Label</th><th>Sorted by</th>' + ("<th></th>" if admin else "") + '</tr></thead><tbody>')
+    k = 0
+    for i, (c, inc) in enumerate(cats):
+        shut = len(inc) > 25
+        out.append(f'<tr class="cv-grp sr-g{" shut" if shut else ""}" id="cat{i}" onclick="srg({i})"><td colspan="{ncol}"><div class="cv-grp-in"><span class="caret"></span><span class="cv-cat {CAT_CLS.get(c, "c8")}">{E(c)}</span>'
+                   f'<span class="mut small">{len(inc)} {"place" if len(inc) == 1 else "places"}</span><span class="sr-show">{"show" if shut else "hide"}</span></div></td></tr>')
+        for r in inc:
+            k += 1
+            edit = (f'<td class="r"><button type="button" class="btn sm ghost" onclick="cve({k})">Change</button></td>' if admin else "")
+            out.append(f'<tr class="cv-row" data-i="{k}" data-c="{E(c)}" data-g="{i}"{" hidden" if shut else ""}><td><a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a>'
+                       + (f'<div class="cv-sub">{E(r["project"])}</div>' if r.get("project") else "") + '</td>'
+                       f'<td>{label_chip(r["label"], labels) if r.get("label") else "<span class=mut>–</span>"}</td>'
+                       f'<td class="small mut"><div class="cv-sub" style="max-width:420px" title="{E(src(r))}">{E(src(r))}</div></td>{edit}</tr>')
+            if admin:
+                out.append(f'<tr class="cv-edit" id="cve{k}" hidden><td colspan="{ncol}"><div class="cv-edit-box">{form(r, "Save", "sr-form wide")}</div></td></tr>')
+    if not cats:
+        out.append(f'<tr><td colspan="{ncol}"><div class="empty">Nothing sorted on {E(PLAT.get(tab, tab))} yet.</div></td></tr>')
+    out.append('</tbody></table></div></div>')
+    out.append("<script>function cve(i){const e=document.getElementById('cve'+i);e.hidden=!e.hidden;"
+               "document.querySelector('.cv-row[data-i=\"'+i+'\"]').classList.toggle('open',!e.hidden)}\n"
+               "function srf(q){q=q.trim().toLowerCase();document.querySelectorAll('.cv-row').forEach(r=>{const h=!q||(r.textContent+' '+r.dataset.c).toLowerCase().includes(q);"
+               "r.style.display=h?'':'none';const e=document.getElementById('cve'+r.dataset.i);if(e&&!h)e.hidden=true});"
+               "document.querySelectorAll('.cv-grp').forEach(g=>g.style.display=q?'none':'')}\n"
+               "function srg(i,o){const g=document.getElementById('cat'+i);const shut=o?false:!g.classList.contains('shut');g.classList.toggle('shut',shut);"
+               "g.querySelector('.sr-show').textContent=shut?'show':'hide';document.querySelectorAll('.cv-row[data-g=\"'+i+'\"]').forEach(r=>{r.hidden=shut;"
+               "if(shut){const e=document.getElementById('cve'+r.dataset.i);if(e)e.hidden=true}})}</script>")
+    return page("Categories", "".join(out), user, "sort", {"to_sort": len(todo)})
 
 def board_page(user, pl):
     """One Todoist project: every card and every check made on it, with the result."""
