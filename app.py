@@ -572,41 +572,65 @@ def v1_page(user, c):
         nd_all = len(not_done_rows(d))
         rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 32)
         cleanup = sum(1 for m in d.rows if m.get("kind") == "cleanup")
-        def crow(no, cls="row"):
+        def trow(no, what, area, whose):
             n = len(d.counted(no))
-            return (f'<a class="{cls}" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
-                    f'<div><div class="who"><span>{E(v1.CHECKS[no][1])}</span></div><div class="line2">{E(v1.CHECKS[no][0])} · whose miss: {E(v1.CHECKS[no][2])}</div>'
-                    f'<div class="line2 small">Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}</div></div>'
-                    f'<div class="side-r">' + ''
-                    + f'<span class="chip {"late" if n and no != 23 else "info" if n else "grey"}">{n} {"changed in 24 h" if no == 23 else "counted"}</span></div></a>')
-        groups = ""
-        for g, nos in GROUPS:
-            groups += (f'<div class="card"><div class="sec-head"><h2>{E(g)}</h2><span class="pill">{sum(len(d.counted(n)) for n in nos if n != 23 and n < 100)}</span></div>'
-                       f'<div class="rows">' + "".join(crow(n) for n in nos if n < 100) + '</div></div>')
-        newbp = "".join(crow(n, "row bp") for n in v1.CHECKS if 900 < n < 1000)
-        newbp_n = sum(len(d.counted(n)) for n in v1.CHECKS if 900 < n < 1000)
-        def brow(no):
-            n = len(d.counted(no)); area, what, rl = v1.BP_CHECKS[no]
-            return (f'<a class="row bp" href="/v1?c={no}"><div class="av num">{E(v1.LABEL(no))}</div>'
-                    f'<div><div class="who"><span>{E(what)}</span></div><div class="line2">{E(area)} · whose miss: {E(ROLE_NAME.get(rl, rl))}</div>'
-                    f'<div class="line2 small">Checked: {E(d.checked.get(no, (0, "not run yet"))[1])}</div></div>'
-                    f'<div class="side-r"><span class="chip {"late" if n else "grey"}">{n} counted</span></div></a>')
-        bp_n = sum(len(d.counted(no)) for no in v1.BP_CHECKS)
-        bps = "".join(brow(n) for n in v1.BP_CHECKS)
-        notlive = "".join(f'<a class="nl" href="/v1?c={no}"><span class="chip grey">{no}</span>{E(v1.NOT_LIVE[no])}</a>' for no in sorted(v1.NOT_LIVE))
+            ch = d.checked.get(no, (0, "not run yet"))[1]
+            cls = "late" if n and no != 23 else "info" if n else "grey"
+            lab = f'{n} {"changed in 24 h" if no == 23 else "counted"}'
+            return (f'<tr class="ck-row{" zero" if not n else ""}" data-n="{n}" onclick="location.href=\'/v1?c={no}\'">'
+                    f'<td><span class="ck-no">{E(v1.LABEL(no))}</span></td>'
+                    f'<td><a class="cv-name" href="/v1?c={no}">{E(clean(what))}</a><div class="cv-sub">{E(area)} · whose miss: {E(whose)}</div></td>'
+                    f'<td class="hide-sm"><div class="ck-read" title="{E(ch)}">{E(ch)}</div></td>'
+                    f'<td class="r"><span class="chip {cls}">{E(lab)}</span></td><td class="r ck-go">›</td></tr>')
+        def tcard(gid, title, hint, rows_, n, total_checks, hit):
+            return (f'<div class="card ck-card" id="{gid}"><div class="sec-head"><h2>{E(title)}</h2><span class="pill">{n}</span>'
+                    f'<span class="hint">{E(hint)}</span><span class="ck-meta">{hit} of {total_checks} checks with misses</span></div>'
+                    '<div class="tbl-wrap"><table class="cv-tbl ck-tbl"><thead><tr><th style="width:72px">Check</th><th style="width:46%">What it looks for</th>'
+                    f'<th class="hide-sm">What it read today</th><th class="r" style="width:150px">Today</th><th style="width:28px"></th></tr></thead><tbody>{rows_}</tbody></table></div></div>')
+        sections, tiles = [], []
+        for gi, (g, nos) in enumerate(GROUPS):
+            nos = [x for x in nos if x < 100]
+            n = sum(len(d.counted(x)) for x in nos if x != 23)
+            hit = sum(1 for x in nos if d.counted(x) and x != 23)
+            sections.append(tcard(f"g{gi}", g, "V1 checks", "".join(trow(x, v1.CHECKS[x][1], v1.CHECKS[x][0], v1.CHECKS[x][2]) for x in nos), n, len(nos), hit))
+            tiles.append((f"g{gi}", g, n, len(nos)))
+        ext = [x for x in v1.CHECKS if 900 < x < 1000]
+        newbp_n = sum(len(d.counted(x)) for x in ext)
+        sections.append(tcard("gx", "Extra checks (old blueprint)", "not in the V1 list; kept until Anmol decides",
+                              "".join(trow(x, v1.CHECKS[x][1], v1.CHECKS[x][0], v1.CHECKS[x][2]) for x in ext), newbp_n, len(ext), sum(1 for x in ext if d.counted(x))))
+        tiles.append(("gx", "Extra checks", newbp_n, len(ext)))
+        bp_n = sum(len(d.counted(x)) for x in v1.BP_CHECKS)
+        sections.append(tcard("gb", "Monitoring Blueprint checks", "plain rules on data already read",
+                              "".join(trow(x, v1.BP_CHECKS[x][1], v1.BP_CHECKS[x][0], ROLE_NAME.get(v1.BP_CHECKS[x][2], v1.BP_CHECKS[x][2])) for x in v1.BP_CHECKS),
+                              bp_n, len(v1.BP_CHECKS), sum(1 for x in v1.BP_CHECKS if d.counted(x))))
+        tiles.append(("gb", "Blueprint", bp_n, len(v1.BP_CHECKS)))
+        notlive = "".join(f'<a class="ck-nl" href="/v1?c={no}"><span class="ck-no grey">{no}</span><span>{E(v1.NOT_LIVE[no])}</span></a>' for no in sorted(v1.NOT_LIVE))
+        tiles.append(("gn", "Not live", None, len(v1.NOT_LIVE)))
         body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below (1 to 32); each repeats daily", "late" if total else "")
                 + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
                 + stat(rules_n + bp_n, "Rule and blueprint misses", "the extra and blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
-                f'<p class="mut small"><b>Not done: {nd_all}</b>, the one number on the home page, in the menu and in the daily report. '
-                f'It is different from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
-                f'({nd_all - total:+d}); team and monitor items are listed here only.</p>'
-                + groups + f'<div class="card"><div class="sec-head"><h2>Extra checks (old blueprint)</h2><span class="pill">{newbp_n}</span>'
-                f'<span class="hint">not in the V1 list; kept until Anmol decides</span></div><div class="rows">{newbp}</div></div>'
-                f'<div class="card"><div class="sec-head"><h2>Monitoring Blueprint checks</h2><span class="pill">{bp_n}</span>'
-                f'<span class="hint">plain rules on data already read</span></div><div class="rows">{bps}</div></div>'
-                f'<div class="card"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span></div><div class="nlist">{notlive}</div>'
-                + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</div>')
+                f'<div class="ck-info">{ICON["alert"]}<div><b>Not done: {nd_all}</b> is the one number on the home page, in the menu and in the daily report. '
+                f'It differs from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
+                f'({nd_all - total:+d}); team and monitor items are listed here only.</div></div>'
+                '<div class="ck-tiles">' + "".join(
+                    f'<a class="ck-tile" href="#{gid}"><span class="ck-tile-t">{E(t)}</span>'
+                    + (f'<b class="{"tm-red" if n_ else ""}">{n_}</b><span class="mut small">{k_} checks</span>' if n_ is not None else
+                       f'<b class="mut">{k_}</b><span class="mut small">waiting on data or a decision</span>') + '</a>' for gid, t, n_, k_ in tiles) + '</div>'
+                '<div class="cv-bar ck-bar card"><div class="cv-seg"><a class="on" href="#" onclick="ckf(\'all\',this);return false">All checks</a>'
+                '<a href="#" onclick="ckf(\'hit\',this);return false">With misses</a><a href="#" onclick="ckf(\'zero\',this);return false">Nothing found</a></div>'
+                '<input id="ckq" type="search" placeholder="Search a check: number, words, area or person" oninput="ckq(this.value)"></div>'
+                + "".join(sections)
+                + f'<div class="card ck-card" id="gn"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span>'
+                  f'<span class="hint">on the V1 list, not switched on yet</span></div><div class="ck-nls">{notlive}</div>'
+                + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</div>'
+                + "<script>let ckm='all';function ckapply(){const q=(document.getElementById('ckq').value||'').trim().toLowerCase();"
+                  "document.querySelectorAll('.ck-row').forEach(r=>{const n=+r.dataset.n;const okm=ckm=='all'||(ckm=='hit'?n>0:n==0);"
+                  "r.style.display=(okm&&(!q||r.textContent.toLowerCase().includes(q)))?'':'none'});"
+                  "document.querySelectorAll('.ck-card').forEach(c=>{const rs=c.querySelectorAll('.ck-row');if(!rs.length)return;"
+                  "c.style.display=[...rs].some(r=>r.style.display!=='none')?'':'none'})}"
+                  "function ckf(m,a){ckm=m;a.parentNode.querySelectorAll('a').forEach(x=>x.classList.remove('on'));a.classList.add('on');ckapply()}"
+                  "function ckq(){ckapply()}</script>")
     when = (coverage._t(d.rr["at"]).astimezone(IST).strftime("%d %b, %H:%M") + " IST") if d.rr else "not yet"
     head = (f'<div class="head"><div><h1>V1 checks</h1><p class="ref">{ICON["refresh"]}Updated {E(when)}. Refreshes every 30 min. Read only.</p></div>'
             f'<div class="tools"><a class="btn ghost" href="/v1/checks.csv">{ICON["file"]}Download CSV</a>'
