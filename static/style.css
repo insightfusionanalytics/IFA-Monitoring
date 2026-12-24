@@ -747,3 +747,12 @@ a.cv-name:hover { color: var(--brand2); text-decoration: underline; }
 .ck-tbl .cv-name { display: block; white-space: normal; }
 .ck-tbl .cv-sub { max-width: none; }
 .ck-tbl .ck-read { max-width: none; }
+details.ck-card > summary { list-style: none; cursor: pointer; border-bottom: 0; }
+details.ck-card > summary::-webkit-details-marker { display: none; }
+details.ck-card[open] > summary { border-bottom: 1px solid var(--line); }
+details.ck-card > summary:hover { background: #fafafd; border-radius: var(--r); }
+details.ck-card[open] > summary:hover { border-radius: var(--r) var(--r) 0 0; }
+.ck-caret { width: 8px; height: 8px; border-right: 1.8px solid var(--mut); border-bottom: 1.8px solid var(--mut); transform: rotate(-45deg); transition: transform .15s; margin-right: 4px; }
+details.ck-card[open] .ck-caret { transform: rotate(45deg); }
+.ck-card { margin-bottom: 10px; }
+.ck-oc { display: flex; gap: 6px; }

@@ -583,10 +583,10 @@ def v1_page(user, c):
                     f'<td class="hide-sm"><div class="ck-read" title="{E(ch)}">{E(ch)}</div></td>'
                     f'<td class="r"><span class="chip {cls}">{E(lab)}</span></td><td class="r ck-go">›</td></tr>')
         def tcard(gid, title, hint, rows_, n, total_checks, hit):
-            return (f'<div class="card ck-card" id="{gid}"><div class="sec-head"><h2>{E(title)}</h2><span class="pill">{n}</span>'
-                    f'<span class="hint">{E(hint)}</span><span class="ck-meta">{hit} of {total_checks} checks with misses</span></div>'
+            return (f'<details class="card ck-card" id="{gid}"><summary class="sec-head"><span class="ck-caret"></span><h2>{E(title)}</h2><span class="pill">{n}</span>'
+                    f'<span class="hint">{E(hint)}</span><span class="ck-meta">{hit} of {total_checks} checks with misses</span></summary>'
                     '<div class="tbl-wrap"><table class="cv-tbl ck-tbl"><thead><tr><th style="width:72px">Check</th><th style="width:46%">What it looks for</th>'
-                    f'<th class="hide-sm">What it read today</th><th class="r" style="width:150px">Today</th><th style="width:28px"></th></tr></thead><tbody>{rows_}</tbody></table></div></div>')
+                    f'<th class="hide-sm">What it read today</th><th class="r" style="width:150px">Today</th><th style="width:28px"></th></tr></thead><tbody>{rows_}</tbody></table></div></details>')
         sections, tiles = [], []
         for gi, (g, nos) in enumerate(GROUPS):
             nos = [x for x in nos if x < 100]
@@ -614,21 +614,23 @@ def v1_page(user, c):
                 f'It differs from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
                 f'({nd_all - total:+d}); team and monitor items are listed here only.</div></div>'
                 '<div class="ck-tiles">' + "".join(
-                    f'<a class="ck-tile" href="#{gid}"><span class="ck-tile-t">{E(t)}</span>'
+                    f'<a class="ck-tile" href="#{gid}" onclick="cko(\'{gid}\')"><span class="ck-tile-t">{E(t)}</span>'
                     + (f'<b class="{"tm-red" if n_ else ""}">{n_}</b><span class="mut small">{k_} checks</span>' if n_ is not None else
                        f'<b class="mut">{k_}</b><span class="mut small">waiting on data or a decision</span>') + '</a>' for gid, t, n_, k_ in tiles) + '</div>'
-                '<div class="cv-bar ck-bar card"><div class="cv-seg"><a class="on" href="#" onclick="ckf(\'all\',this);return false">All checks</a>'
+                '<div class="cv-bar ck-bar card"><div class="ck-oc"><button type="button" class="btn sm ghost" onclick="cka(true)">Expand all</button><button type="button" class="btn sm ghost" onclick="cka(false)">Collapse all</button></div><div class="cv-seg"><a class="on" href="#" onclick="ckf(\'all\',this);return false">All checks</a>'
                 '<a href="#" onclick="ckf(\'hit\',this);return false">With misses</a><a href="#" onclick="ckf(\'zero\',this);return false">Nothing found</a></div>'
                 '<input id="ckq" type="search" placeholder="Search a check: number, words, area or person" oninput="ckq(this.value)"></div>'
                 + "".join(sections)
-                + f'<div class="card ck-card" id="gn"><div class="sec-head"><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span>'
-                  f'<span class="hint">on the V1 list, not switched on yet</span></div><div class="ck-nls">{notlive}</div>'
-                + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</div>'
+                + f'<details class="card ck-card" id="gn"><summary class="sec-head"><span class="ck-caret"></span><h2>Not live</h2><span class="pill">{len(v1.NOT_LIVE)}</span>'
+                  f'<span class="hint">on the V1 list, not switched on yet</span></summary><div class="ck-nls">{notlive}</div>'
+                + (f'<p class="mut small pad">On the client list but not found in WhatsApp: {E(", ".join(d.miss))}.</p>' if d.miss else "") + '</details>'
                 + "<script>let ckm='all';function ckapply(){const q=(document.getElementById('ckq').value||'').trim().toLowerCase();"
                   "document.querySelectorAll('.ck-row').forEach(r=>{const n=+r.dataset.n;const okm=ckm=='all'||(ckm=='hit'?n>0:n==0);"
                   "r.style.display=(okm&&(!q||r.textContent.toLowerCase().includes(q)))?'':'none'});"
                   "document.querySelectorAll('.ck-card').forEach(c=>{const rs=c.querySelectorAll('.ck-row');if(!rs.length)return;"
-                  "c.style.display=[...rs].some(r=>r.style.display!=='none')?'':'none'})}"
+                  "const any=[...rs].some(r=>r.style.display!=='none');c.style.display=any?'':'none';if((q||ckm!='all')&&any)c.open=true})}"
+                  "function cko(id){const d=document.getElementById(id);if(d)d.open=true}"
+                  "function cka(o){document.querySelectorAll('details.ck-card').forEach(d=>d.open=o)}"
                   "function ckf(m,a){ckm=m;a.parentNode.querySelectorAll('a').forEach(x=>x.classList.remove('on'));a.classList.add('on');ckapply()}"
                   "function ckq(){ckapply()}</script>")
     when = (coverage._t(d.rr["at"]).astimezone(IST).strftime("%d %b, %H:%M") + " IST") if d.rr else "not yet"
