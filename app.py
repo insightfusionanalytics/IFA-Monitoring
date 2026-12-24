@@ -352,22 +352,31 @@ def misses_page(user, role, tab, catf="all"):
     order = list(categorize.CATEGORIES) + [c for c in sorted({m["category"] for m in allmain}) if c not in categorize.CATEGORIES]
     cats = [("all", f"All categories ({len(allmain)})")] + [(c, f"{c} ({sum(m['category'] == c for m in allmain)})") for c in order
                                                             if any(m["category"] == c for m in allmain)]
-    out.append('<div class="filters" style="margin-bottom:10px"><div class="tabs">' +
-               "".join(f'<a class="{"on" if k == tab else ""}" href="/?tab={k}{qc}">{E(v)}</a>' for k, v in ptabs) + '</div></div>')
-    out.append('<div class="tabs wrap" style="margin-bottom:16px">' +
-               "".join(f'<a class="{"on" if k == catf else ""}" href="/?tab={tab}&cat={urllib.parse.quote(k)}">{E(v)}</a>' for k, v in cats) + '</div>')
-    import v1 as _v1
-    out.append('<div class="toolbar"><input id="q" type="search" placeholder="Search: client, card, person or check" oninput="flt(this.value)">'
+    sp = lambda v: re.sub(r"^(.*) \((\d+)\)$", lambda mm: f'{E(mm.group(1))}<span>{mm.group(2)}</span>', v)
+    out.append('<div class="card nd-filters"><div class="nd-frow"><span class="nd-flab">Platform</span><div class="cv-seg">' +
+               "".join(f'<a class="{"on" if k == tab else ""}" href="/?tab={k}{qc}">{sp(v)}</a>' for k, v in ptabs) + '</div></div>'
+               '<div class="nd-frow"><span class="nd-flab">Category</span><div class="cv-seg">' +
+               "".join(f'<a class="{"on" if k == catf else ""}" href="/?tab={tab}&cat={urllib.parse.quote(k)}">{sp(v)}</a>' for k, v in cats) + '</div></div>'
+               '<div class="nd-frow"><input id="q" type="search" placeholder="Search: client, card, person or check" oninput="flt(this.value)">'
                '<button class="btn sm ghost" type="button" onclick="tog(true)">Expand all</button>'
-               '<button class="btn sm ghost" type="button" onclick="tog(false)">Collapse all</button></div>')
+               '<button class="btn sm ghost" type="button" onclick="tog(false)">Collapse all</button></div></div>')
+    import v1 as _v1
+    if tab == "all":
+        nb = len(back if catf == "all" else [m for m in back if m["category"] == catf])
+        tl = [(p, n_, sum(m["platform"] == p for m in main)) for p, n_ in PLAT.items()]
+        out.append('<div class="ck-tiles nd-tiles">' + "".join(
+            f'<a class="ck-tile" href="#pl-{p}" onclick="ndo(\'pl-{p}\')"><span class="ck-tile-t">{E(n_)}</span><b class="{"tm-red" if c_ else "mut"}">{c_}</b>'
+            f'<span class="mut small">not done</span></a>' for p, n_, c_ in tl)
+            + f'<a class="ck-tile" href="#pl-backlog" onclick="ndo(\'pl-backlog\')"><span class="ck-tile-t">Old backlog</span><b class="mut">{nb}</b>'
+              f'<span class="mut small">not counted</span></a></div>')
     single = tab != "all"
     for p, pname in PLAT.items():
         if tab not in ("all", p): continue
         mine = sorted([m for m in main if m["platform"] == p], key=lambda m: (m["category"], m["place"] or "", m["check_no"], m["since"] or ""))
         cats = [(c, [m for m in mine if m["category"] == c]) for c in order]
         cats = [(c, inc) for c, inc in cats if inc]
-        chips = "".join(f'<span class="mini">{E(c)} {len(inc)}</span>' for c, inc in cats)
-        out.append(f'<details class="card plat"{" open" if single and mine else ""}><summary class="sec-head">{ICON[PICON.get(p, "file")]}<h2>{E(pname)}</h2>'
+        chips = "".join(f'<span class="cv-cat {CAT_CLS.get(c, "c8")}">{E(c)} <b>{len(inc)}</b></span>' for c, inc in cats)
+        out.append(f'<details class="card plat nd-plat" id="pl-{p}"{" open" if single and mine else ""}><summary class="sec-head"><span class="ck-caret"></span><span class="cv-ico">{ICON[PICON.get(p, "file")]}</span><h2>{E(pname)}</h2>'
                    f'<span class="pill">{len(mine)}</span><span class="hint">not done</span><span class="chips-r">{chips}</span>'
                    f'<span class="caret"></span></summary>')
         if not mine:
@@ -382,7 +391,7 @@ def misses_page(user, role, tab, catf="all"):
             return (f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(place)}</span>{lab}'
                     f'<span class="mini" title="{len(ms)} misses counted">{len(ms)}</span>'
                     + (f'<span class="mini">{tasks} tasks</span>' if tasks != len(ms) else "")
-                    + (f'<span class="mini cat">{E(cat)}</span>' if cat else "")
+                    + (f'<span class="cv-cat {CAT_CLS.get(cat, "c8")}">{E(cat)}</span>' if cat else "")
                     + f'<span class="muted-r">checks {E(", ".join(checks[:6]))}</span><span class="caret"></span></summary>'
                     + frm + '<div class="rows">' + items_html(ms, dupcards) + '</div></details>')
         sorted_, unsorted_ = {}, {}
@@ -404,7 +413,7 @@ def misses_page(user, role, tab, catf="all"):
         if lst:
             bp_ = {}
             for m in lst: bp_.setdefault(m["place"] or "Other", []).append(m)
-            out.append(f'<details class="card plat"><summary class="sec-head">{ICON["broom"]}<h2>Old backlog</h2>'
+            out.append(f'<details class="card plat nd-plat" id="pl-backlog"><summary class="sec-head"><span class="ck-caret"></span><span class="cv-ico">{ICON["broom"]}</span><h2>Old backlog</h2>'
                        f'<span class="pill">{len(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="caret"></span></summary>'
                        + "".join(f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(pl_)}</span><span class="mini">{len(ms)}</span>'
                                  f'<span class="caret"></span></summary><div class="rows">' + items_html(ms, dupcards) + '</div></details>'
@@ -412,7 +421,7 @@ def misses_page(user, role, tab, catf="all"):
                        + '</details>')
     out.append('<p class="mut small" style="margin-top:18px">Items close by themselves when the reply is sent, the card is done or moved. '
                'Plain rules only: the AI checks are off until approved.</p>')
-    out.append("<script>\nfunction tog(o){document.querySelectorAll('details.plat,details.cat,details.plc').forEach(d=>d.open=o)}\nfunction flt(q){q=q.trim().toLowerCase();\n document.querySelectorAll('.rows > .row').forEach(r=>{r.style.display=(!q||r.textContent.toLowerCase().includes(q))?'':'none'});\n document.querySelectorAll('.grpbox').forEach(g=>{const hit=!q||g.textContent.toLowerCase().includes(q); g.style.display=hit?'':'none'; g.querySelectorAll('.row').forEach(r=>r.style.display='');});\n document.querySelectorAll('details.plc,details.cat,details.plat').forEach(d=>{\n  const vis=[...d.querySelectorAll('.rows > .row, .rows > .grpbox')].some(r=>r.style.display!=='none');\n  if(q){d.style.display=vis?'':'none'; if(vis) d.open=true}else{d.style.display=''}});}\n</script>")
+    out.append("<script>\nfunction tog(o){document.querySelectorAll('details.plat,details.cat,details.plc').forEach(d=>d.open=o)}\nfunction ndo(id){const d=document.getElementById(id);if(d)d.open=true}\nfunction flt(q){q=q.trim().toLowerCase();\n document.querySelectorAll('.rows > .row').forEach(r=>{r.style.display=(!q||r.textContent.toLowerCase().includes(q))?'':'none'});\n document.querySelectorAll('.grpbox').forEach(g=>{const hit=!q||g.textContent.toLowerCase().includes(q); g.style.display=hit?'':'none'; g.querySelectorAll('.row').forEach(r=>r.style.display='');});\n document.querySelectorAll('details.plc,details.cat,details.plat').forEach(d=>{\n  const vis=[...d.querySelectorAll('.rows > .row, .rows > .grpbox')].some(r=>r.style.display!=='none');\n  if(q){d.style.display=vis?'':'none'; if(vis) d.open=true}else{d.style.display=''}});}\n</script>")
     return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)})
 
 RES = {"done": ("ok", "Done"), "ok": ("ok", "Fine"), "not_done": ("late", "Not done"), "review": ("warn", "Review"),

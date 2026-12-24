@@ -322,7 +322,7 @@ def test():
     fails = []
     try:
         h = urllib.request.urlopen("http://127.0.0.1:8099/?tab=all&cat=all", timeout=60).read().decode()
-        tabs = dict(re.findall(r'href="/\?tab=([a-z]+)[^"]*"[^>]*>[A-Za-z]+ \((\d+)\)', h))
+        tabs = {k: a or b for k, a, b in re.findall(r'href="/\?tab=([a-z]+)[^"]*"[^>]*>[A-Za-z]+(?: \((\d+)\)|<span>(\d+)</span>)', h)}
         for p in PLAT:
             if int(tabs.get(p, -1)) != cnt[p]: fails.append(f"dashboard tab {PLAT[p]} shows {tabs.get(p)}, data says {cnt[p]}")
     except Exception as e:
