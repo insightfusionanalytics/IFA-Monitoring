@@ -149,7 +149,10 @@ def main(dry=False):
                          CREATE TABLE IF NOT EXISTS td_push_board (cat TEXT PRIMARY KEY, project_id TEXT);""")
     want, rows, back = desired()
     total = len(rows)
-    cats = sorted({c["cat"] for c in want.values()} | {"Project Management", "Management Tasks"})
+    import categorize
+    # every category gets its board, also with nothing not done (then its Summary says 0), in the dashboard's order
+    allc = list(categorize.CATEGORIES) + [c for c in ("Unsorted",) if c not in categorize.CATEGORIES]
+    cats = allc + sorted({c["cat"] for c in want.values()} - set(allc))
     st = api(resource_types=json.dumps(["projects", "sections", "folders"]))
     folder = next((f for f in st.get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
     if not folder: raise RuntimeError(f"Todoist folder '{FOLDER_NAME}' not found")
@@ -173,8 +176,12 @@ def main(dry=False):
             pid = tmp; plan.append(f"new board {BOARD.get(cat, cat)}")
         boards[cat] = pid
     if dry: print("\n".join(plan) or "boards ok")
+    new_tmp = [c["temp_id"] for c in cmds if c["type"] == "project_add"]
     if cmds and not dry:
         ids = send(cmds)
+        share = [e.strip() for e in os.environ.get("TODOIST_PUSH_SHARE", "").split(",") if e.strip()]
+        if share and new_tmp:                         # new boards: add the people who should see them (guests see only boards they are on)
+            send([cmd("share_project", {"project_id": ids.get(t, t), "email": e}) for t in new_tmp for e in share])
         boards = {c: ids.get(p, p) for c, p in boards.items()}
         for c, p in boards.items(): con.execute("INSERT OR REPLACE INTO td_push_board(cat, project_id) VALUES(?,?)", (c, p))
         con.commit()
@@ -210,6 +217,7 @@ def main(dry=False):
     for pid in mine:
         cols = [SUMMARY] + sorted([n for n in sections[pid] if n != SUMMARY], key=colkey)
         order_cmds.append(cmd("section_reorder", {"sections": [{"id": sections[pid][n], "section_order": i + 1} for i, n in enumerate(cols)]}))
+    order_cmds.append(cmd("project_reorder", {"projects": [{"id": boards[c], "child_order": i + 1} for i, c in enumerate(cats)]}))
     for cat in cats:
         order_cmds.append(cmd("project_update", {"id": boards[cat], "description":
             f"Everything not done in {cat}, the same list as the IFA monitoring dashboard. Rewritten after every check run (every 30 min); "
