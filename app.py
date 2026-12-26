@@ -149,7 +149,7 @@ KEEP_JS = """<script>
    x = x.parentElement; }
   return path + '|' + parts.join('>'); }
  var open = get('ifaOpen', {}), q = document.getElementById('q'), restoring = true;
- document.querySelectorAll('details').forEach(function(d){ var k = key(d); if (k in open) d.open = open[k]; });
+ document.querySelectorAll('details:not(.bd-disp)').forEach(function(d){ var k = key(d); if (k in open) d.open = open[k]; });
  if (q) { var sq = get('ifaQ', {})[path]; if (sq) { q.value = sq; if (window.flt) flt(sq); } }
  restoring = false;
  document.addEventListener('toggle', function(e){ var d = e.target;
@@ -435,16 +435,16 @@ def not_done_board(user, role):
     js = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("&", "\\u0026")
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
-    out = [f'<div class="head"><div><h1>Not done</h1><p>Click a card to see everything about it<span class="hide-sm">, or drag it up and down to set your own order</span>. Rules checked {E(when)}, refreshes every 30 min.</p></div>'
-           f'<div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a>{view_switch("board")}</div></div>'] + nd_alerts(d)
-    out.append(f'<div class="bd-sum"><span><b class="{"tm-red" if allmain else ""}">{len(allmain)}</b> not done</span><span><b>{waiting}</b> clients waiting</span>'
-               f'<span><b>{closed}</b> closed in 24 h</span><span><b>{len(back)}</b> old backlog, not counted</span></div>')
-    out.append('<div class="card bd-bar"><div class="bd-by"><span class="nd-flab">Group by</span><div class="cv-seg" role="group" aria-label="Group by">'
-               + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
-               + f'</div></div><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
-               f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select>'
-               '<input id="bq" type="search" placeholder="Search client, card, person or check" aria-label="Search"></div>')
-    out.append('<div class="board" id="board"></div><p class="mut small bd-none" id="bnone"></p>')
+    svg = lambda d_: f'<svg viewBox="0 0 24 24" aria-hidden="true">{d_}</svg>'
+    out = [f'<div class="head bd-head"><div><h1>Not done</h1><p title="Rules checked {E(when)}, refreshed every 30 min"><b>{len(allmain)}</b> not done<i>·</i>{waiting} {"client" if waiting == 1 else "clients"} waiting<i>·</i>{closed} closed in 24 h<i>·</i>checked {E(when)}</p></div>'
+           f'<div class="bd-tools"><label class="bd-find">{svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')}<input id="bq" type="search" placeholder="Search" aria-label="Search client, card, person or check"></label>'
+           f'<details class="bd-disp" id="bdisp"><summary>{svg('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>')}<span id="bdlab">Group: Category</span></summary><div class="bd-pop">'
+           '<h3>Group by</h3><div class="bd-opts" role="group" aria-label="Group by">'
+           + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
+           + f'</div><h3>Show only</h3><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
+           f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select></div></details>'
+           f'{view_switch("board")}<a class="bd-ic" href="/v1/report.pdf" title="Daily report (PDF)" aria-label="Daily report (PDF)">{ICON["file"]}</a></div></div>'] + nd_alerts(d)
+    out.append('<div class="board" id="board"></div>')
     out.append('<div class="bd-toast" id="btoast" role="status"></div>')
     out.append('<dialog class="cd" id="cd" aria-labelledby="cd-t"><div class="cd-scrim" data-x="close"></div><div class="cd-box"><div class="cd-top"><span id="cd-where"></span><span class="cd-nav">'
                '<span class="mut small" id="cd-pos"></span>'

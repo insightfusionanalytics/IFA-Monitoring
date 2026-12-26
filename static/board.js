@@ -34,14 +34,27 @@
   }
   function saveOrd() { try { localStorage.setItem('bdOrd', JSON.stringify(ord)); } catch (e) {} }
 
+  var CLOCK = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>';
+  function face(n) {
+    if (n === D.none) return '<i class="kc-f none">?</i>';
+    var w = n.split(/\s+/), h = 0, i; for (i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) % 6;
+    return '<i class="kc-f f' + h + '">' + esc((w[0][0] + (w.length > 1 ? w[w.length - 1][0] : '')).toUpperCase()) + '</i>';
+  }
+  function faces(c) {
+    var t = 'Whose miss: ' + c.who.join(', ');
+    return '<span class="kc-fs" role="img" title="' + esc(t) + '" aria-label="' + esc(t) + '">' + c.who.slice(0, 2).map(face).join('') + (c.who.length > 2 ? '<i class="kc-f more">+' + (c.who.length - 2) + '</i>' : '') + '</span>';
+  }
+
+  function brief(t) {             /* the card has one line for this; the popup shows the full words */
+    return t.replace(/\d{4}-(\d\d)-(\d\d)/g, function (x) { return day(x).slice(0, -5); }).replace(' (repeating card)', '').replace(/ for \d+ day\(s\)$/, '');
+  }
+
   function cardHtml(c, col) {
     var n = countIn(c, col), late = !c.old && c.h >= 72;
-    var what = c.m.length === 1 ? c.m[0].t : n < c.m.length ? n + ' of ' + c.m.length + ' misses' : n + ' misses';
-    return '<button type="button" class="kc" data-k="' + esc(c.k) + '"><span class="kc-top"><span>' + esc(D.plat[c.p]) + '</span><span class="kc-age' + (late ? ' late' : '') + '">' + esc(when(c)) + '</span></span>' +
-      '<span class="kc-name">' + esc(c.name) + '</span>' + (c.p === 'todoist' && c.pn ? '<span class="kc-sub">' + esc(c.pn) + '</span>' : '') +
-      '<span class="kc-what">' + esc(what) + '</span><span class="kc-tags">' + (c.moved > 1 ? '<i class="red">Date moved ' + c.moved + ' times</i>' : '') + (c.dup ? '<i class="red">Duplicate card</i>' : '') +
-      c.checks.map(function (t) { return '<i>' + esc(t) + '</i>'; }).join('') + '</span>' +
-      '<span class="kc-who' + (c.who.indexOf(D.none) >= 0 ? ' warn' : '') + '">' + esc(c.who.join(', ')) + '</span></button>';
+    var what = c.m.length === 1 ? brief(c.m[0].t) : n < c.m.length ? n + ' of ' + c.m.length + ' misses' : n + ' misses';
+    var where = c.p === 'todoist' ? c.pn : D.plat[c.p];      /* title, one grey line, one line of facts: the rest is in the popup */
+    return '<button type="button" class="kc" data-k="' + esc(c.k) + '"><span class="kc-main"><span class="kc-name">' + esc(c.name) + '</span><span class="kc-sub">' + esc(where) + '</span></span>' + faces(c) +
+      '<span class="kc-facts"><span class="kc-age' + (late ? ' late' : '') + '">' + CLOCK + esc(when(c)) + '</span><span class="kc-what">' + esc(what) + '</span></span></button>';
   }
 
   function draw() {
@@ -61,7 +74,10 @@
     }).join('') || '<div class="bd-empty">Nothing matches. Clear the search or the filters to see every card.</div>';
     cancelAnimationFrame(glide); board.scrollLeft = 0;
     var zero = fixed && by !== 'age' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
-    $('bnone').textContent = zero.length ? 'Nothing not done in: ' + zero.join(', ') + '.' : '';
+    if (zero.length && names.length) board.insertAdjacentHTML('beforeend', '<div class="bd-zero" id="bnone"><b>Nothing not done in</b>' + zero.map(function (n) { return '<span>' + esc(n) + '</span>'; }).join('') + '</div>');
+    var nf = (fc.value ? 1 : 0) + (fp.value ? 1 : 0);
+    $('bdlab').textContent = 'Group: ' + { cat: 'Category', who: 'Person', plat: 'Platform', age: 'Age' }[by] + (nf ? ' · ' + (fc.value && fp.value ? fc.value + ', ' + D.plat[fp.value] : fc.value || D.plat[fp.value]) : '');
+    $('bdisp').classList.toggle('on', !!nf);
     document.querySelectorAll('[data-by]').forEach(function (b) { var on = b.dataset.by === by; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   }
 
@@ -219,6 +235,9 @@
     else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
   });
   document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy', by); } catch (e) {} draw(); }); });
+  var dp = $('bdisp');
+  document.addEventListener('pointerdown', function (e) { if (dp.open && !dp.contains(e.target)) dp.open = false; });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && dp.open) { dp.open = false; dp.querySelector('summary').focus(); } });
   var t; q.addEventListener('input', function () { clearTimeout(t); t = setTimeout(draw, 120); });
   fc.addEventListener('change', draw); fp.addEventListener('change', draw);
   draw();
