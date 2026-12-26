@@ -444,7 +444,9 @@ def not_done_board(user, role):
            + f'</div><h3>Show only</h3><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
            f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select></div></details>'
            f'{view_switch("board")}<a class="bd-ic" href="/v1/report.pdf" title="Daily report (PDF)" aria-label="Daily report (PDF)">{ICON["file"]}</a></div></div>'] + nd_alerts(d)
-    out.append('<div class="board" id="board"></div>')
+    out.append('<div class="bd-wrap" id="bwrap"><div class="board" id="board"></div>'
+               '<button type="button" class="bd-go l" aria-label="Move the board left" title="Left"><svg viewBox="0 0 24 24"><path d="M14.5 6l-6 6 6 6"/></svg></button>'
+               '<button type="button" class="bd-go r" aria-label="Move the board right" title="Right"><svg viewBox="0 0 24 24"><path d="M9.5 6l6 6-6 6"/></svg></button></div>')
     out.append('<div class="bd-toast" id="btoast" role="status"></div>')
     out.append('<dialog class="cd" id="cd" aria-labelledby="cd-t"><div class="cd-scrim" data-x="close"></div><div class="cd-box"><div class="cd-top"><span id="cd-where"></span><span class="cd-nav">'
                '<span class="mut small" id="cd-pos"></span>'

@@ -221,6 +221,28 @@
     drag = { card: card, x: e.clientX, y: e.clientY, lx: e.clientX, s: board.scrollLeft, v: 0, t: performance.now() };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', stop); window.addEventListener('blur', stop);
   });
+  /* ---- sideways: trackpad and Shift + wheel scroll natively; arrows at the edges and the arrow keys go column by column ---- */
+  var wrap = $('bwrap'), aim = null, aimT;
+  function ends() { var x = board.scrollLeft, m = board.scrollWidth - board.clientWidth; wrap.classList.toggle('more-l', x > 4); wrap.classList.toggle('more-r', x < m - 4); }
+  function go(n) {                /* aim remembers where a running scroll is heading, so quick presses add up */
+    cancelAnimationFrame(glide);
+    var c = board.querySelectorAll('.kcol'); if (!c.length) return;
+    var w = c.length > 1 ? c[1].offsetLeft - c[0].offsetLeft : c[0].offsetWidth, m = board.scrollWidth - board.clientWidth, from = aim === null ? board.scrollLeft : aim;
+    aim = Math.max(0, Math.min(m, Math.abs(n) === 99 ? (n < 0 ? 0 : m) : (n > 0 ? Math.floor(from / w + .02) + 1 : Math.ceil(from / w - .02) - 1) * w));
+    board.scrollTo({ left: aim, behavior: calm ? 'auto' : 'smooth' }); clearTimeout(aimT); aimT = setTimeout(function () { aim = null; }, 700);
+  }
+  board.addEventListener('scroll', ends, { passive: true }); window.addEventListener('resize', ends);
+  if (window.ResizeObserver) new ResizeObserver(ends).observe(board);
+  board.addEventListener('wheel', function (e) {
+    cancelAnimationFrame(glide); aim = null;
+    if (!e.deltaX && e.deltaY && !e.shiftKey && !e.ctrlKey && e.target.closest('.kcol > header')) { e.preventDefault(); board.scrollLeft += e.deltaY * (e.deltaMode ? 30 : 1); }      /* a plain mouse wheel over the column titles moves sideways */
+  }, { passive: false });
+  wrap.addEventListener('click', function (e) { var b = e.target.closest('.bd-go'); if (b) go(b.classList.contains('r') ? 1 : -1); });
+  document.addEventListener('keydown', function (e) {
+    var n = { ArrowRight: 1, ArrowLeft: -1, End: 99, Home: -99 }[e.key];
+    if (!n || e.ctrlKey || e.metaKey || e.altKey || drag || dlg.open || $('bdisp').open || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    e.preventDefault(); go(n);
+  });
   board.addEventListener('dragstart', function (e) { e.preventDefault(); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && drag) stop(e); });
   window.addEventListener('click', function (e) { if (eat) { e.preventDefault(); e.stopPropagation(); eat = false; } }, true);
@@ -240,6 +262,6 @@
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && dp.open) { dp.open = false; dp.querySelector('summary').focus(); } });
   var t; q.addEventListener('input', function () { clearTimeout(t); t = setTimeout(draw, 120); });
   fc.addEventListener('change', draw); fp.addEventListener('change', draw);
-  draw();
+  draw(); ends();
   if (location.hash.length > 1) { try { open(decodeURIComponent(location.hash.slice(1))); } catch (e) {} }
 })();
