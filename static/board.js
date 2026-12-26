@@ -24,6 +24,16 @@
   function countIn(c, col) { return by === 'who' && !c.old ? c.m.filter(function (m) { return m.p === col; }).length : c.m.length; }
   function when(c) { return c.h < 24 ? 'today' : c.h < 48 ? '1 day' : c.age; }
 
+  /* your own order inside a column: kept in this browser, per grouping and column; cards you never moved stay oldest first, above the ones you placed */
+  var ord = {}; try { ord = JSON.parse(localStorage.getItem('bdOrd') || '{}') || {}; } catch (e) {}
+  function oid(col) { return by + '|' + col; }
+  function sortCol(list, col) {
+    var o = ord[oid(col)]; list.sort(function (a, b) { return b.h - a.h; });
+    if (!o) return list;
+    return list.filter(function (c) { return o.indexOf(c.k) < 0; }).concat(list.filter(function (c) { return o.indexOf(c.k) >= 0; }).sort(function (a, b) { return o.indexOf(a.k) - o.indexOf(b.k); }));
+  }
+  function saveOrd() { try { localStorage.setItem('bdOrd', JSON.stringify(ord)); } catch (e) {} }
+
   function cardHtml(c, col) {
     var n = countIn(c, col), late = !c.old && c.h >= 72;
     var what = c.m.length === 1 ? c.m[0].t : n < c.m.length ? n + ' of ' + c.m.length + ' misses' : n + ' misses';
@@ -44,12 +54,12 @@
     if (cols[OLD]) names.push(OLD);
     order = [];
     board.innerHTML = names.map(function (n) {
-      var list = cols[n].c.sort(function (a, b) { return b.h - a.h; });
+      var list = sortCol(cols[n].c, n);
       list.forEach(function (c) { if (order.indexOf(c.k) < 0) order.push(c.k); });
-      return '<section class="kcol' + (n === OLD ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b title="' + list.length + (list.length === 1 ? ' card, ' : ' cards, ') + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '">' + cols[n].n + '</b>' +
-        (n === OLD ? '<small>not counted</small>' : '') + (n === 'Unsorted' && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
+      return '<section data-col="' + esc(n) + '" class="kcol' + (n === OLD ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b title="' + list.length + (list.length === 1 ? ' card, ' : ' cards, ') + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '">' + cols[n].n + '</b>' +
+        (n === OLD ? '<small>not counted</small>' : '') + (ord[oid(n)] ? '<button type="button" class="k-reset" title="Put this column back to oldest first">Reset order</button>' : '') + (n === 'Unsorted' && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
     }).join('') || '<div class="bd-empty">Nothing matches. Clear the search or the filters to see every card.</div>';
-    board.scrollLeft = 0;
+    cancelAnimationFrame(glide); board.scrollLeft = 0;
     var zero = fixed && by !== 'age' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
     $('bnone').textContent = zero.length ? 'Nothing not done in: ' + zero.join(', ') + '.' : '';
     document.querySelectorAll('[data-by]').forEach(function (b) { var on = b.dataset.by === by; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
@@ -119,8 +129,89 @@
     last = Array.prototype.filter.call(board.querySelectorAll('.kc'), function (b) { return b.dataset.k === cur; })[0] || last;
   }
 
+  /* ---- moving things, the way Todoist does it: drag empty space to move the board, drag a card to move the card ---- */
+  var drag = null, eat = false, glide = 0, toastT;
+  function toast(t) { var e = $('btoast'); e.textContent = t; e.classList.add('in'); clearTimeout(toastT); toastT = setTimeout(function () { e.classList.remove('in'); }, 3200); }
+  function lift(d, e) {
+    var r = d.card.getBoundingClientRect(), g = d.card.cloneNode(true);
+    d.on = true; d.dx = d.x - r.left; d.dy = d.y - r.top; d.list = d.card.parentNode; d.next0 = d.card.nextElementSibling;
+    g.className = 'kc kc-ghost'; g.removeAttribute('data-k'); g.setAttribute('aria-hidden', 'true'); g.style.width = r.width + 'px'; g.style.height = r.height + 'px';
+    document.body.appendChild(g); d.ghost = g; place(d, e.clientX, e.clientY); void g.offsetWidth; g.classList.add('up');
+    d.card.classList.add('kc-gap'); board.classList.add('moving'); clearTimeout(hov);
+  }
+  function place(d, x, y) { d.px = x; d.py = y; d.ghost.style.translate = (x - d.dx) + 'px ' + (y - d.dy) + 'px'; }
+  function slot(d) {              /* open the gap where the card would land; the other cards slide out of the way */
+    var L = d.list.getBoundingClientRect(); if (d.px < L.left - 20 || d.px > L.right + 20) return;
+    var y = d.py - d.dy + d.card.offsetHeight / 2 - L.top + d.list.scrollTop, before = null, kids = d.list.children, i, k;
+    for (i = 0; i < kids.length; i++) { k = kids[i]; if (k !== d.card && y < k.offsetTop + k.offsetHeight / 2) { before = k; break; } }
+    if (before === d.card.nextElementSibling) return;
+    var old = []; for (i = 0; i < kids.length; i++) old.push([kids[i], kids[i].offsetTop]);
+    d.list.insertBefore(d.card, before);
+    if (!calm) old.forEach(function (o) { var m = o[1] - o[0].offsetTop; if (m && o[0] !== d.card && Math.abs(o[0].offsetTop - d.list.scrollTop) < 1600) o[0].animate([{ transform: 'translateY(' + m + 'px)' }, { transform: 'none' }], { duration: 170, easing: 'cubic-bezier(.2,.8,.2,1)' }); });
+  }
+  function edge() {               /* near an edge, the board or the column keeps moving */
+    var d = drag; if (!d || !d.on) return;
+    var B = board.getBoundingClientRect(), L = d.list.getBoundingClientRect(), v = function (n) { return Math.max(0, Math.min(1, n / 70)) * 15; };
+    board.scrollLeft += v(d.px - (B.right - 70)) - v(B.left + 70 - d.px);
+    if (d.px > L.left - 20 && d.px < L.right + 20) { d.list.scrollTop += v(d.py - (L.bottom - 70)) - v(L.top + 50 - d.py); slot(d); }
+    d.raf = requestAnimationFrame(edge);
+  }
+  function drop(d, keep) {
+    var L = d.list.getBoundingClientRect(), home = d.px >= L.left - 20 && d.px <= L.right + 20, col = d.list.parentNode.dataset.col, k = d.card.dataset.k;
+    if (!keep || !home) { d.list.insertBefore(d.card, d.next0 && d.next0.parentNode === d.list ? d.next0 : null); }
+    else if (d.card.nextElementSibling !== d.next0) {
+      var all = sortCol(D.cards.filter(function (c) { return colsOf(c).indexOf(col) >= 0; }), col).map(function (c) { return c.k; }).filter(function (x) { return x !== k; });
+      var p = d.card.previousElementSibling, n = d.card.nextElementSibling;
+      all.splice(p ? all.indexOf(p.dataset.k) + 1 : n ? all.indexOf(n.dataset.k) : 0, 0, k);
+      var isNew = !ord[oid(col)]; ord[oid(col)] = all; saveOrd();
+      if (isNew) { var b = document.createElement('button'); b.type = 'button'; b.className = 'k-reset'; b.textContent = 'Reset order'; b.title = 'Put this column back to oldest first'; d.list.previousElementSibling.querySelector('b').after(b); }
+    }
+    if (keep && !home && document.elementFromPoint(d.px, d.py) && document.elementFromPoint(d.px, d.py).closest('.kcol')) toast('It stays in ' + col + '. A card leaves by itself once the work is done.');
+    order = uniq(Array.prototype.map.call(board.querySelectorAll('.kc'), function (b) { return b.dataset.k; }));
+    var r = d.card.getBoundingClientRect(), g = d.ghost, done = function () { g.remove(); d.card.classList.remove('kc-gap'); };
+    board.classList.remove('moving'); g.classList.remove('up'); g.classList.add('home'); g.style.translate = r.left + 'px ' + r.top + 'px';
+    setTimeout(done, calm ? 0 : 210);
+  }
+  function end(e, keep) {
+    var d = drag; if (!d) return; drag = null; cancelAnimationFrame(d.raf);
+    window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', stop); window.removeEventListener('blur', stop);
+    document.documentElement.classList.remove('grabbing');
+    if (!d.on) return;
+    eat = true; setTimeout(function () { eat = false; }, 0);
+    if (d.card) return drop(d, keep);
+    var v = d.v; if (calm || performance.now() - d.t > 60) return;       /* let go while moving: the board glides to a stop */
+    (function go() { if (Math.abs(v) < .4) return; board.scrollLeft -= v; v *= .93; glide = requestAnimationFrame(go); })();
+  }
+  function move(e) {
+    var d = drag, dx = e.clientX - d.x, dy = e.clientY - d.y;
+    if (!d.on) {
+      if (Math.abs(dx) < 5 && Math.abs(dy) < 5) return;
+      document.documentElement.classList.add('grabbing');
+      if (d.card) { lift(d, e); d.raf = requestAnimationFrame(edge); } else d.on = true;
+    }
+    e.preventDefault();
+    if (d.card) { place(d, e.clientX, e.clientY); return; }
+    var now = performance.now(), step_ = e.clientX - d.lx; board.scrollLeft = d.s - dx;
+    d.v = d.v * .4 + step_ * (16 / Math.max(8, now - d.t)) * .6; d.t = now; d.lx = e.clientX;
+  }
+  function up(e) { end(e, true); }
+  function stop(e) { end(e, false); }
+  board.addEventListener('pointerdown', function (e) {
+    cancelAnimationFrame(glide);
+    if (e.pointerType !== 'mouse' || e.button || e.target.closest('a, .k-reset')) return;       /* fingers and trackpads already scroll by themselves */
+    var card = e.target.closest('.kc'), r = e.target.getBoundingClientRect();
+    if (!card && (e.clientX > r.left + e.target.clientLeft + e.target.clientWidth || e.clientY > r.top + e.target.clientTop + e.target.clientHeight) && e.target.matches('.board, .kcards')) return;   /* the scrollbars */
+    if (!card) e.preventDefault();
+    drag = { card: card, x: e.clientX, y: e.clientY, lx: e.clientX, s: board.scrollLeft, v: 0, t: performance.now() };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', stop); window.addEventListener('blur', stop);
+  });
+  board.addEventListener('dragstart', function (e) { e.preventDefault(); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && drag) stop(e); });
+  window.addEventListener('click', function (e) { if (eat) { e.preventDefault(); e.stopPropagation(); eat = false; } }, true);
+  board.addEventListener('click', function (e) { var r = e.target.closest('.k-reset'); if (r) { delete ord[oid(r.closest('.kcol').dataset.col)]; saveOrd(); var x = board.scrollLeft; draw(); board.scrollLeft = x; } });
+
   board.addEventListener('click', function (e) { var b = e.target.closest('.kc'); if (b) { last = b; open(b.dataset.k); } });
-  var hov; board.addEventListener('pointerover', function (e) { var b = e.target.closest('.kc'); clearTimeout(hov); if (b && D.admin) hov = setTimeout(function () { get(K[b.dataset.k]); }, 90); });
+  var hov; board.addEventListener('pointerover', function (e) { var b = e.target.closest('.kc'); clearTimeout(hov); if (b && D.admin && !drag) hov = setTimeout(function () { get(K[b.dataset.k]); }, 90); });
   dlg.addEventListener('click', function (e) { var x = e.target.closest('[data-x]'); if (x) x.dataset.x === 'close' ? close() : step(x.dataset.x === 'next' ? 1 : -1); });
   dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
   dlg.addEventListener('keydown', function (e) {

@@ -122,7 +122,22 @@ CSS_VER = hashlib.md5(open(os.path.join(os.path.dirname(os.path.abspath(__file__
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#16162a"/>'
            '<path d="M9 21V11M14 21l4-10 4 10M15.5 17.5h5" stroke="#fff" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>')
 
+# The side menu slides in and out on every page, like Todoist (button or the M key). Remembered in the browser; set before the first paint so it never jumps.
+SIDE_HEAD = "<script>try{if(localStorage.getItem('ifaSide')=='0')document.documentElement.classList.add('ns')}catch(e){}</script>"
+SIDE_BTN = ('<button class="side-tog" id="stog" type="button" aria-label="Open or close the menu" aria-controls="side" aria-expanded="true" title="Open or close the menu (M)">'
+            '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button>')
+
 KEEP_JS = """<script>
+(function(){
+ var h = document.documentElement, b = document.getElementById('stog'); if (!b) return;
+ function mark(){ b.setAttribute('aria-expanded', !h.classList.contains('ns')); }
+ function flip(){ h.classList.add('sa'); var shut = h.classList.toggle('ns'); mark(); try { localStorage.setItem('ifaSide', shut ? '0' : '1'); } catch(e) {} }
+ mark(); b.addEventListener('click', flip);
+ document.addEventListener('keydown', function(e){
+  if (e.key.toLowerCase() != 'm' || e.ctrlKey || e.metaKey || e.altKey || e.repeat || window.innerWidth <= 760) return;
+  if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || document.querySelector('dialog[open]')) return;
+  flip(); });
+})();
 (function(){
  var S; try { S = window.localStorage; S.setItem('ifaT','1'); } catch(e) { S = null; }
  function get(k, d){ try { var v = S && S.getItem(k); return v ? JSON.parse(v) : d; } catch(e) { return d; } }
@@ -189,7 +204,7 @@ def _page(title, body, user=None, active="", counts=None):
             f'<meta name="robots" content="noindex"><meta name="theme-color" content="#ffffff"><title>{E(title)} · IFA Monitoring</title>'
             f'<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
             f'<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">'
-            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}"></head><body><div class="shell">{side}<main class="main">{body}</main></div>' + KEEP_JS + '</body></html>')
+            f'<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/static/style.css?v={CSS_VER}">{SIDE_HEAD}</head><body><div class="shell">{side}{SIDE_BTN}<main class="main{" big" if len(body) > 400_000 and active != "notdone" else ""}">{body}</main></div>' + KEEP_JS + '</body></html>')
 
 def login_page(err=""):
     e = f'<div class="alert">{E(err)}</div>' if err else ""
@@ -420,7 +435,7 @@ def not_done_board(user, role):
     js = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("&", "\\u0026")
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
-    out = [f'<div class="head"><div><h1>Not done</h1><p>Click a card to see everything about it. Rules checked {E(when)}, refreshes every 30 min.</p></div>'
+    out = [f'<div class="head"><div><h1>Not done</h1><p>Click a card to see everything about it<span class="hide-sm">, or drag it up and down to set your own order</span>. Rules checked {E(when)}, refreshes every 30 min.</p></div>'
            f'<div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a>{view_switch("board")}</div></div>'] + nd_alerts(d)
     out.append(f'<div class="bd-sum"><span><b class="{"tm-red" if allmain else ""}">{len(allmain)}</b> not done</span><span><b>{waiting}</b> clients waiting</span>'
                f'<span><b>{closed}</b> closed in 24 h</span><span><b>{len(back)}</b> old backlog, not counted</span></div>')
@@ -430,6 +445,7 @@ def not_done_board(user, role):
                f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select>'
                '<input id="bq" type="search" placeholder="Search client, card, person or check" aria-label="Search"></div>')
     out.append('<div class="board" id="board"></div><p class="mut small bd-none" id="bnone"></p>')
+    out.append('<div class="bd-toast" id="btoast" role="status"></div>')
     out.append('<dialog class="cd" id="cd" aria-labelledby="cd-t"><div class="cd-scrim" data-x="close"></div><div class="cd-box"><div class="cd-top"><span id="cd-where"></span><span class="cd-nav">'
                '<span class="mut small" id="cd-pos"></span>'
                '<button type="button" data-x="prev" aria-label="Previous card" title="Previous card (left arrow)"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>'
