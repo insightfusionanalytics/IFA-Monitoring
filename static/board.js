@@ -1,0 +1,135 @@
+/* Board view of the Not done page. Reads the data already in the page, so grouping, search and opening a card need no reload. */
+(function () {
+  var D = JSON.parse(document.getElementById('bdata').textContent), $ = function (id) { return document.getElementById(id); };
+  var board = $('board'), dlg = $('cd'), body = $('cd-body'), q = $('bq'), fc = $('bcat'), fp = $('bplat');
+  var calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var esc = function (s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); };
+  var uniq = function (a) { return a.filter(function (x, i) { return x && a.indexOf(x) === i; }); };
+  var AGES = ['Over a week', '3 to 7 days', '1 to 3 days', 'Today'], OLD = 'Old backlog';
+  var ageOf = function (h) { return h >= 168 ? AGES[0] : h >= 72 ? AGES[1] : h >= 24 ? AGES[2] : AGES[3]; };
+  var by = 'cat', order = [], cur = null, closing = null, trail = {}, last = null;
+  try { by = localStorage.getItem('bdBy') || 'cat'; } catch (e) {}
+  if (['cat', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cat';
+
+  var K = {};
+  D.cards.forEach(function (c) {
+    K[c.k] = c;
+    c.who = uniq(c.m.map(function (m) { return m.p; })); c.checks = uniq(c.m.map(function (m) { return m.c; }));
+    c.h = Math.max.apply(null, c.m.map(function (m) { return m.h; }));
+    c.age = c.m.filter(function (m) { return m.h === c.h; })[0].age; c.moved = c.m.filter(function (m) { return m.mv; }).length;
+    c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e; })).join(' ').toLowerCase();
+  });
+
+  function colsOf(c) { return c.old ? [OLD] : by === 'cat' ? [c.cat] : by === 'who' ? c.who : by === 'plat' ? [D.plat[c.p]] : [ageOf(c.h)]; }
+  function countIn(c, col) { return by === 'who' && !c.old ? c.m.filter(function (m) { return m.p === col; }).length : c.m.length; }
+  function when(c) { return c.h < 24 ? 'today' : c.h < 48 ? '1 day' : c.age; }
+
+  function cardHtml(c, col) {
+    var n = countIn(c, col), late = !c.old && c.h >= 72;
+    var what = c.m.length === 1 ? c.m[0].t : n < c.m.length ? n + ' of ' + c.m.length + ' misses' : n + ' misses';
+    return '<button type="button" class="kc" data-k="' + esc(c.k) + '"><span class="kc-top"><span>' + esc(D.plat[c.p]) + '</span><span class="kc-age' + (late ? ' late' : '') + '">' + esc(when(c)) + '</span></span>' +
+      '<span class="kc-name">' + esc(c.name) + '</span>' + (c.p === 'todoist' && c.pn ? '<span class="kc-sub">' + esc(c.pn) + '</span>' : '') +
+      '<span class="kc-what">' + esc(what) + '</span><span class="kc-tags">' + (c.moved > 1 ? '<i class="red">Date moved ' + c.moved + ' times</i>' : '') + (c.dup ? '<i class="red">Duplicate card</i>' : '') +
+      c.checks.map(function (t) { return '<i>' + esc(t) + '</i>'; }).join('') + '</span>' +
+      '<span class="kc-who' + (c.who.indexOf(D.none) >= 0 ? ' warn' : '') + '">' + esc(c.who.join(', ')) + '</span></button>';
+  }
+
+  function draw() {
+    var s = q.value.trim().toLowerCase(), cols = {}, names;
+    var hit = D.cards.filter(function (c) { return (!s || c.txt.indexOf(s) >= 0) && (!fc.value || c.cat === fc.value) && (!fp.value || c.p === fp.value); });
+    hit.forEach(function (c) { colsOf(c).forEach(function (n) { (cols[n] = cols[n] || { n: 0, c: [] }).c.push(c); cols[n].n += countIn(c, n); }); });
+    names = Object.keys(cols).filter(function (n) { return n !== OLD; });
+    var fixed = by === 'cat' ? D.cats : by === 'plat' ? Object.keys(D.plat).map(function (p) { return D.plat[p]; }) : by === 'age' ? AGES : null;
+    names.sort(fixed ? function (a, b) { return fixed.indexOf(a) - fixed.indexOf(b); } : function (a, b) { return cols[b].n - cols[a].n || (a < b ? -1 : 1); });
+    if (cols[OLD]) names.push(OLD);
+    order = [];
+    board.innerHTML = names.map(function (n) {
+      var list = cols[n].c.sort(function (a, b) { return b.h - a.h; });
+      list.forEach(function (c) { if (order.indexOf(c.k) < 0) order.push(c.k); });
+      return '<section class="kcol' + (n === OLD ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b title="' + list.length + (list.length === 1 ? ' card, ' : ' cards, ') + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '">' + cols[n].n + '</b>' +
+        (n === OLD ? '<small>not counted</small>' : '') + (n === 'Unsorted' && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
+    }).join('') || '<div class="bd-empty">Nothing matches. Clear the search or the filters to see every card.</div>';
+    board.scrollLeft = 0;
+    var zero = fixed && by !== 'age' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
+    $('bnone').textContent = zero.length ? 'Nothing not done in: ' + zero.join(', ') + '.' : '';
+    document.querySelectorAll('[data-by]').forEach(function (b) { var on = b.dataset.by === by; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+  }
+
+  function get(c) {              /* messages, activity and the other checks: asked for on hover, so they are usually there on click */
+    var id = c.m[0].id;
+    return trail[c.k] || (trail[c.k] = fetch('/card?id=' + encodeURIComponent(id), { credentials: 'same-origin' }).then(function (r) { if (!r.ok || r.redirected) throw 0; return r.text(); })
+      .catch(function () { delete trail[c.k]; return '<p class="mut">The rest could not be loaded. Close and open the card to try again.</p>'; }));
+  }
+  function day(d) { var x = d.split('-'); return +x[2] + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][x[1] - 1] + ' ' + x[0]; }
+
+  function fill(c) {
+    var grp = '/group?name=' + encodeURIComponent(c.place), chat = c.p === 'whatsapp' || c.p === 'telegram', many = uniq(c.m.map(function (m) { return m.l; })).length > 1;
+    var src = { todoist: 'Todoist', upwork: 'Upwork', crm: 'Todoist' }[c.p] || D.plat[c.p];
+    $('cd-where').textContent = uniq([c.cat, D.plat[c.p], c.p === 'todoist' ? c.pn : '']).join(' / ');
+    var i = order.indexOf(c.k); $('cd-pos').textContent = i < 0 ? '' : (i + 1) + ' of ' + order.length;
+    var side = [['Whose miss', esc(c.who.join(', '))], ['Open for', esc(when(c) === 'today' ? 'Since today' : when(c))], ['Category', esc(c.cat)], ['Platform', esc(D.plat[c.p])],
+      [c.p === 'todoist' ? 'Project' : c.p === 'crm' ? 'Client' : c.p === 'upwork' ? 'Room' : 'Chat', '<a href="' + esc(grp) + '">' + esc(c.pn) + '</a>'], ['Label', esc(c.lab)],
+      ['Column', esc(c.col)], ['Assigned to', c.tid ? esc(c.asg || 'Nobody') : ''], ['Due date', c.tid ? (c.due ? esc(day(c.due)) + (c.rec ? ' (repeats)' : '') : 'No date') : ''],
+      ['What closes it', c.old ? 'It leaves this list once the card is done or gets a new date.' : 'It closes by itself, within 30 minutes of the work being done.']];
+    body.innerHTML = '<div class="cd-main"><h2 id="cd-t">' + esc(c.name) + '</h2><div class="flags"><span class="flag f-ink">' + (c.old ? 'Old backlog, not counted' : c.m.length === 1 ? '1 miss' : c.m.length + ' misses') + '</span>' +
+      (c.moved > 1 ? '<span class="flag f-red">Date moved ' + c.moved + ' times</span>' : '') + (c.dup ? '<span class="flag f-red">Duplicate card on this board</span>' : '') +
+      c.checks.map(function (t) { return '<span class="flag cd-ck">' + esc(t) + '</span>'; }).join('') + '</div>' + (c.dup ? '<p class="mut small cd-dup">' + esc(c.dup) + '.</p>' : '') +
+      '<section><h3>What was missed</h3>' + c.m.map(function (m) {
+        return '<div class="cd-miss"><div class="cd-mt"><span class="flag cd-ck">' + esc(m.c) + '</span><span class="mut small">Since ' + esc(m.at) + ' (' + esc(m.age) + ')</span></div><b class="cd-mn">' + esc(m.t) + '</b>' +
+          (m.d ? '<p>' + esc(m.d) + '</p>' : '') + (m.e ? '<div class="quote">' + esc(m.e) + '</div>' : '') + (m.rule ? '<p class="mut small">The rule: ' + esc(m.rule) + '</p>' : '') +
+          '<p class="small">Whose miss: <b' + (m.o === D.none ? ' class="warn"' : '') + '>' + esc(m.o) + '</b>' + (m.w ? '<span class="mut">. ' + esc(m.w) + '</span>' : '') + '</p>' +
+          (D.admin || (many && m.l) ? '<div class="cd-act">' + (many && m.l ? '<a class="btn sm ghost" target="_blank" rel="noopener" href="' + esc(m.l) + '">Open in ' + src + '</a>' : '') +
+          (D.admin ? '<a class="btn sm ghost" href="/why?id=' + encodeURIComponent(m.id) + '">Full trail</a>' : '') + '</div>' : '') + '</div>';
+      }).join('') + '</section><div id="cd-more">' + (D.admin ? '<div class="cd-load"><i></i><i></i><i></i></div>' : '') + '</div></div>' +
+      '<aside class="cd-side">' + (c.link ? '<a class="btn cd-open" target="_blank" rel="noopener" href="' + esc(c.link) + '">Open in ' + src + '</a>' : '') +
+      (chat || !c.link ? '<a class="btn cd-open" href="' + esc(grp) + '">See ' + (chat ? 'this chat' : 'everything on this') + '</a>' : '') +
+      '<dl>' + side.filter(function (r) { return r[1]; }).map(function (r) { return '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join('') + '</dl></aside>';
+    body.scrollTop = 0;
+    if (D.admin) get(c).then(function (html) {
+      if (cur !== c.k) return;
+      var more = $('cd-more'); more.innerHTML = html;
+      if (!calm && more.animate) more.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+    });
+  }
+
+  function open(k) {
+    var c = K[k]; if (!c) return;
+    var fresh = !dlg.open; clearTimeout(closing); cur = k; fill(c);
+    history.replaceState(null, '', location.pathname + location.search + '#' + encodeURIComponent(k));
+    if (fresh) {
+      var bar = window.innerWidth - document.documentElement.clientWidth;
+      document.documentElement.style.overflow = 'hidden'; if (bar) document.body.style.paddingRight = bar + 'px';
+      dlg.showModal(); body.focus({ preventScroll: true }); void dlg.offsetWidth;
+    } else if (!dlg.classList.contains('in')) { /* reopened while it was closing */ }
+    else if (!calm && body.animate) body.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], { duration: 170, easing: 'ease-out' });
+    dlg.classList.add('in');
+  }
+  function close() {
+    if (!dlg.open || !dlg.classList.contains('in')) return;
+    dlg.classList.remove('in');
+    history.replaceState(null, '', location.pathname + location.search);
+    closing = setTimeout(function () {
+      dlg.close(); cur = null; document.documentElement.style.overflow = ''; document.body.style.paddingRight = '';
+      var b = last; requestAnimationFrame(function () { if (b && !dlg.open && document.contains(b)) { b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); b.focus({ preventScroll: true }); } });
+    }, calm ? 0 : 190);
+  }
+  function step(n) {
+    if (!order.length) return;
+    var i = order.indexOf(cur); open(order[(i + n + order.length) % order.length]);
+    last = Array.prototype.filter.call(board.querySelectorAll('.kc'), function (b) { return b.dataset.k === cur; })[0] || last;
+  }
+
+  board.addEventListener('click', function (e) { var b = e.target.closest('.kc'); if (b) { last = b; open(b.dataset.k); } });
+  var hov; board.addEventListener('pointerover', function (e) { var b = e.target.closest('.kc'); clearTimeout(hov); if (b && D.admin) hov = setTimeout(function () { get(K[b.dataset.k]); }, 90); });
+  dlg.addEventListener('click', function (e) { var x = e.target.closest('[data-x]'); if (x) x.dataset.x === 'close' ? close() : step(x.dataset.x === 'next' ? 1 : -1); });
+  dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });
+  dlg.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') { e.preventDefault(); close(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
+  });
+  document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy', by); } catch (e) {} draw(); }); });
+  var t; q.addEventListener('input', function () { clearTimeout(t); t = setTimeout(draw, 120); });
+  fc.addEventListener('change', draw); fp.addEventListener('change', draw);
+  draw();
+  if (location.hash.length > 1) { try { open(decodeURIComponent(location.hash.slice(1))); } catch (e) {} }
+})();

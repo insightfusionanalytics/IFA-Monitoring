@@ -16,7 +16,7 @@ settings and keys in /etc/ifa-monitor.env and the client lists in /etc/ifa-monit
 WhatsApp comes from the Chrome extension (../whatsapp-extension), every 30 min while WhatsApp Web is open.
 
 ## Files
-- app.py: pages (Not done, What we read, Checks) and WhatsApp intake. static/style.css: same look as the IFA Upwork dashboard.
+- app.py: pages (Not done as list or board, What we read, Checks) and WhatsApp intake. static/board.js: the board view (grouping, search, card popup). static/style.css: same look as the IFA Upwork dashboard.
 - coverage.py: what is read, source health. checklist_places.json: phase-1 places from the monitoring checklist.
 - rules.py: exact checks (reply within 24 h, overdue / repeating Todoist tasks); closes items by itself.
 - ai.py: AI checks (promises, requests, meetings, files) with quote checks; unsure = review.

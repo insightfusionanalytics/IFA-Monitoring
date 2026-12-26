@@ -116,6 +116,7 @@ ICON = {
     "refresh": '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></svg>',
 }
 
+JS_VER = hashlib.md5(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "board.js"), "rb").read()).hexdigest()[:10]
 CSS_VER = hashlib.md5(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "style.css"), "rb").read()).hexdigest()[:10]
 
 FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#16162a"/>'
@@ -323,31 +324,154 @@ def duplicate_cards(con):
             out[i] = f"{len(ids.split(','))} open cards on this board have this same title"
     return out
 
-def misses_page(user, role, tab, catf="all"):
-    d = v1_data(); v1 = d.v1
-    con = db(); getcat = v1_category(con); dupcards = duplicate_cards(con); labels = get_labels(con)
-    plabel = {(r[0], r[1]): r[2] for r in con.execute("SELECT platform, key, label FROM places WHERE label IS NOT NULL AND label!=''")}
-    pname_rows = {}
-    for r in con.execute("SELECT platform, key, name, category, label FROM places"): pname_rows.setdefault((r[0], r[2]), dict(r))
+def nd_numbers(d):
+    """The numbers on top of the Not done page. One place, so the list and the board can never disagree."""
+    con = db(); getcat = v1_category(con)
     closed = con.execute("SELECT count(*) FROM v1_misses WHERE closed_at >= ? AND COALESCE(kind,'miss')='miss' AND check_no!=23",
                          ((datetime.now(timezone.utc) - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),)).fetchone()[0]
     con.close()
-    allmain = not_done_rows(d)
-    for m in allmain: m["category"] = getcat(m)
-    back = [m for m in d.rows if m.get("kind") == "cleanup"]
-    for m in back: m["category"] = getcat(m)
-    main = allmain if catf == "all" else [m for m in allmain if m["category"] == catf]
+    allmain = not_done_rows(d); back = [m for m in d.rows if m.get("kind") == "cleanup"]
+    for m in allmain + back: m["category"] = getcat(m)
     waiting = len({m["place"] for m in allmain if m["check_no"] in (5, 10, 13, 19)})
     mins = int((datetime.now(timezone.utc) - coverage._t(d.rr["at"])).total_seconds() // 60) if d.rr else None
-    when = "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
-    out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
-           f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a></div></div>']
+    return allmain, back, waiting, closed, "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
+
+def nd_alerts(d):
+    out = []
     if d.health:
         out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault, not a person\'s miss.</b> Silent feeds: '
                    + ", ".join(f'{E(h["label"])} ({E(h["ago"])})' for h in d.health) + '. The list may be incomplete. <a href="/coverage">What we read</a></div></div>')
     if d.rr and not d.rr["ok"]:
         out.append(f'<div class="alert">{ICON["alert"]}<div><b>System fault in the last check run.</b> {E(d.rr["detail"][:300])}. '
                    'Misses from a faulty source are kept open, not closed.</div></div>')
+    return out
+
+def view_switch(on):
+    """List or board. The choice is remembered in this browser only."""
+    ic = {"list": '<svg viewBox="0 0 24 24"><path d="M5 7h14M5 12h14M5 17h14"/></svg>',
+          "board": '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="4.5" height="14" rx="1.2"/><rect x="10" y="5" width="4.5" height="9" rx="1.2"/><rect x="16" y="5" width="4.5" height="11.5" rx="1.2"/></svg>'}
+    return ('<div class="cv-seg vw" role="group" aria-label="View">' + "".join(
+        f'<a class="{"on" if k == on else ""}"{" aria-current=page" if k == on else ""} href="/?view={k}" '
+        f'onclick="document.cookie=\'nd_view={k};path=/;max-age=31536000;SameSite=Lax\'">{ic[k]}{t}</a>' for k, t in (("list", "List"), ("board", "Board"))) + '</div>')
+
+def board_key(m):
+    """One card per Todoist task, and one per chat, room or client on the other platforms."""
+    k = card_key(m)
+    return ("t" + k[1]) if k and m["platform"] == "todoist" else m["platform"] + "|" + (m["place"] or "Other")
+
+def tidy(x):
+    """Plain quotes and dashes, and no Todoist mention codes: the same clean-up page() does for HTML, for text sent as data."""
+    x = MENTION.sub("", str(x or ""))
+    for a, b in ((" \u2014 ", " - "), ("\u2014", "-"), ("\u2013", "-"), ("\u201c", '"'), ("\u201d", '"'), ("\u2019", "'")): x = x.replace(a, b)
+    return x
+
+def set_persons(rows):
+    """m["person"] = one name per person: a short name ("Rhea") joins the one full Todoist name it starts ("Rhea Doer"), and the shared login has one name.
+    Used by the board and by the Todoist by-person boards, so both always show the same people."""
+    import v1
+    short_ = lambda o: "Shared login" if "shared login" in (o or "").lower() else (o or "").strip()
+    fulls = {short_(m["owner"]) for m in rows if m.get("kind") != "cleanup" and " " in short_(m["owner"])}
+    for m in rows:
+        o = short_(m["owner"]) or v1.NO_OWNER
+        if o == "Insight Fusion Analytics": o = "Shared login"       # the shared login's own name, without the "(shared login)" tag
+        elif o != v1.NO_OWNER and " " not in o:
+            hit = [f for f in fulls if f.lower().startswith(o.lower() + " ")]
+            o = hit[0] if len(hit) == 1 else o
+        m["person"] = o
+    return rows
+
+def board_cards(ms, dupcards, old=False):
+    """Everything the list view shows for these misses, grouped into cards."""
+    import v1
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    con = db()
+    td = {r["id"]: dict(r) for r in con.execute("SELECT i.id, i.content, i.due_date, i.is_recurring, p.name AS board, s.name AS section, u.name AS assignee FROM td_items i "
+          "LEFT JOIN td_projects p ON p.id=i.project_id LEFT JOIN td_sections s ON s.id=i.section_id LEFT JOIN td_users u ON u.id=i.responsible_uid")}
+    lab = {(r[0], r[1]): r[2] for r in con.execute("SELECT platform, name, label FROM places WHERE COALESCE(label,'')!=''")}
+    con.close()
+    groups = {}
+    for m in ms: groups.setdefault(board_key(m), []).append(m)
+    now, out = datetime.now(timezone.utc), []
+    for k, g in groups.items():
+        g.sort(key=lambda m: (m["check_no"] != 24, m["check_no"], m["since"] or ""))
+        a = g[0]; tids = {ck[1] for ck in map(card_key, g) if ck}
+        tid = next(iter(tids)) if len(tids) == 1 else None
+        card = td.get(tid) or {}
+        name = (card.get("content") or CARD_TITLE.sub("", a["title"], count=1)) if a["platform"] == "todoist" else a["place"] or "Other"
+        rows = []
+        for m in g:
+            s_ = coverage._t(m["since"]); n = m["check_no"]; title = tidy(m["title"])
+            if tidy(name): title = title.replace(": " + tidy(name), "", 1)
+            rows.append({"id": m["id"], "c": ("Check " if n < 100 else "") + v1.LABEL(n), "rule": tidy((ALL.get(n) or ("", ""))[1]), "t": title,
+                         "d": tidy(m["detail"]), "e": tidy(m["evidence"]), "o": m["owner"] or "", "p": m["person"], "w": tidy(m.get("owner_why")),
+                         "at": s_.astimezone(IST).strftime("%d %b, %H:%M IST").lstrip("0") if s_ else "", "age": age_text(s_), "h": int((now - s_).total_seconds() // 3600) if s_ else 0,
+                         "l": m.get("link") or "", "mv": n == 24})
+        out.append({"k": ("old|" if old else "") + k, "name": tidy(name), "p": a["platform"], "place": a["place"] or "", "pn": tidy(a["place"]), "cat": a["category"], "lab": lab.get((a["platform"], a["place"])) or "",
+                    "due": (card.get("due_date") or "")[:10], "rec": bool(card.get("is_recurring")), "col": card.get("section") or "", "asg": v1.TIDY.get((card.get("assignee") or "").strip().lower(), card.get("assignee") or ""), "tid": bool(tid),
+                    "dup": tidy(dupcards.get(tid)) if tid and a["platform"] == "todoist" else "", "link": next((m["link"] for m in g if m.get("link")), "") or "", "old": old, "m": rows})
+    return out
+
+def not_done_board(user, role):
+    d = v1_data(); con = db(); dupcards = duplicate_cards(con); con.close()
+    allmain, back, waiting, closed, when = nd_numbers(d)
+    set_persons(allmain + back)
+    cards = board_cards(allmain, dupcards) + board_cards(back, dupcards, old=True)
+    data = {"cards": cards, "cats": list(categorize.CATEGORIES) + ["Unsorted"], "plat": PLAT, "admin": role == "admin", "none": __import__("v1").NO_OWNER}
+    js = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("&", "\\u0026")
+    opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
+    cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
+    out = [f'<div class="head"><div><h1>Not done</h1><p>Click a card to see everything about it. Rules checked {E(when)}, refreshes every 30 min.</p></div>'
+           f'<div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a>{view_switch("board")}</div></div>'] + nd_alerts(d)
+    out.append(f'<div class="bd-sum"><span><b class="{"tm-red" if allmain else ""}">{len(allmain)}</b> not done</span><span><b>{waiting}</b> clients waiting</span>'
+               f'<span><b>{closed}</b> closed in 24 h</span><span><b>{len(back)}</b> old backlog, not counted</span></div>')
+    out.append('<div class="card bd-bar"><div class="bd-by"><span class="nd-flab">Group by</span><div class="cv-seg" role="group" aria-label="Group by">'
+               + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
+               + f'</div></div><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
+               f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select>'
+               '<input id="bq" type="search" placeholder="Search client, card, person or check" aria-label="Search"></div>')
+    out.append('<div class="board" id="board"></div><p class="mut small bd-none" id="bnone"></p>')
+    out.append('<dialog class="cd" id="cd" aria-labelledby="cd-t"><div class="cd-scrim" data-x="close"></div><div class="cd-box"><div class="cd-top"><span id="cd-where"></span><span class="cd-nav">'
+               '<span class="mut small" id="cd-pos"></span>'
+               '<button type="button" data-x="prev" aria-label="Previous card" title="Previous card (left arrow)"><svg viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>'
+               '<button type="button" data-x="next" aria-label="Next card" title="Next card (right arrow)"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>'
+               '<button type="button" data-x="close" aria-label="Close" title="Close (Esc)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></span></div>'
+               '<div class="cd-body" id="cd-body" tabindex="-1"></div></div></dialog>'
+               '<noscript>The board needs JavaScript. <a href="/?view=list">Open the list view</a>.</noscript>')
+    out.append(f'<script type="application/json" id="bdata">{js}</script><script src="/static/board.js?v={JS_VER}"></script>')
+    return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)}).replace('<main class="main">', '<main class="main bd-main">', 1)
+
+def card_trail(mid):
+    """The rest of a board popup: messages the checks read, card activity, and every check run. Admins only, like the Why page."""
+    con = db()
+    m = con.execute("SELECT * FROM v1_misses WHERE id=?", (mid,)).fetchone()
+    if not m: con.close(); return '<p class="mut">This item was closed since the page was opened. Refresh to update the board.</p>'
+    m = dict(m); key = board_key(m)
+    sib = [r for r in map(dict, con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL AND platform=? AND COALESCE(kind,'miss')=?",
+                                            (m["platform"], m.get("kind") or "miss"))) if board_key(r) == key] or [m]
+    seen, logs, acts, notes, src, title, users = set(), [], [], [], [], "", {}
+    for r in sib:
+        t = (card_key(r) or (0, r["place"]))[1]
+        if t in seen: continue
+        seen.add(t); w = why_parts(con, r); users = w["users"]
+        logs += [x for x in w["logs"] if x not in logs]; acts += w["acts"]; notes += w["notes"]
+        if w["src_rows"] and not src: src, title = w["src_rows"], w["src_title"]
+    con.close()
+    acts = sorted(set(acts), key=lambda a: a[0] or "", reverse=True)[:12]; notes = sorted(set(notes), key=lambda n: n[0] or "", reverse=True)[:8]
+    logs.sort(key=lambda x: (x[1] != "not done", x[0]))
+    sec = lambda h, hint, body: f'<section><h3>{E(h)} <span class="mut small">{E(hint)}</span></h3>{body}</section>' if body else ""
+    return clean(sec(title, "newest first, since 1 Dec", src_table(src)) + sec("What happened on the Todoist card", "activity and comments, newest first", act_table(acts, notes, users))
+                 + sec("Every check run on this", "last run, done and not done", log_table(logs)))
+
+def misses_page(user, role, tab, catf="all"):
+    d = v1_data(); v1 = d.v1
+    con = db(); dupcards = duplicate_cards(con); labels = get_labels(con)
+    pname_rows = {}
+    for r in con.execute("SELECT platform, key, name, category, label FROM places"): pname_rows.setdefault((r[0], r[2]), dict(r))
+    con.close()
+    allmain, back, waiting, closed, when = nd_numbers(d)
+    main = allmain if catf == "all" else [m for m in allmain if m["category"] == catf]
+    out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
+           f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a>{view_switch("list")}</div></div>'] + nd_alerts(d)
     out.append('<div class="grid g4">')
     out.append(stat(len(allmain), "Not done", "counted today, since 1 Dec", "late" if allmain else "ok"))
     out.append(stat(waiting, "Clients waiting", "chats and rooms with no real reply"))
@@ -880,30 +1004,21 @@ def group_page(user, p, k, name):
                + ("".join(v1_item(m) for m in bmiss) or '<div class="empty">Nothing open on the board.</div>') + '</div></div>' if board else ""))
     return page(pl["name"], body, user, "sort")
 
-def why_page(user, mid):
-    """24 Dec meeting: for every not-done item, the full trail. Which check, what it read, why it decided "not done", why that owner,
-    and every other check run on the same place. Admins only."""
+def why_parts(con, m):
+    """What stands behind one miss: its Todoist card or chat, every check run on it, the messages and the card activity. Used by the Why page and the board popup."""
     import v1
-    con = db()
-    m = con.execute("SELECT * FROM v1_misses WHERE id=?", (mid,)).fetchone()
-    if not m:
-        con.close(); return page("Not found", '<p>This item is not in the list any more (it was closed or the id is wrong).</p>', user)
-    m = dict(m)
-    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
-    area, rule, whose_rule = (ALL.get(m["check_no"]) or ("", "", ""))[:3]
-    whose_rule = ROLE_NAME.get(whose_rule, whose_rule) if m["check_no"] > 1000 else whose_rule
-    checked = con.execute("SELECT checked, note, at FROM v1_checked WHERE check_no=?", (m["check_no"],)).fetchone()
-    run_ = con.execute("SELECT at, ok, detail FROM runs WHERE source='v1'").fetchone()
+    mid = m["id"]
     tid = (re.search(r"/task/([A-Za-z0-9]+)", m.get("link") or "") or [None, None])[1]
     pl = con.execute("SELECT * FROM places WHERE name=? AND platform IN ('whatsapp','telegram','upwork') ORDER BY last_activity DESC", (m["place"],)).fetchone()
     pl = dict(pl) if pl else None
     # every check run on the same place (or the same Todoist card)
-    if tid:
-        logs = con.execute("SELECT check_no, result, detail, place FROM v1_place_log WHERE item=? ORDER BY check_no", (tid,)).fetchall()
-    else:
-        keys = [pl["key"]] if pl else []
-        logs = con.execute(f"SELECT check_no, result, detail, place FROM v1_place_log WHERE place=? {'OR key=?' if keys else ''} ORDER BY check_no",
-                           [m["place"]] + keys).fetchall()
+    keys = {tid or m["place"]} | ({pl["key"]} if pl and not tid else set())
+    if m["platform"] != "todoist":      # CRM lines are stored under the card id, the client's name or the chat the lead came from
+        keys |= {m["place"]} | {r[0] for r in con.execute("SELECT key FROM v1_place_log WHERE miss_id=?", (mid,)) if r[0]}
+    keys = sorted(k for k in keys if k); q_ = ",".join("?" * len(keys))
+    logs = con.execute(f"SELECT DISTINCT check_no, result, detail, place FROM v1_place_log WHERE item IN ({q_}) OR miss_id=?"
+                       + (f" OR key IN ({q_})" if m["platform"] != "todoist" else "") + (" OR place=?" if not tid else "") + " ORDER BY check_no",
+                       keys + [mid] + (keys if m["platform"] != "todoist" else []) + ([m["place"]] if not tid else [])).fetchall()
     others = [dict(r) for r in con.execute("SELECT id, check_no, title, owner FROM v1_misses WHERE closed_at IS NULL AND id!=? AND "
                                            + ("link LIKE ?" if tid else "place=?") + " AND COALESCE(kind,'miss')='miss' ORDER BY check_no",
                                            (mid, f"%/task/{tid}%" if tid else m["place"]))]
@@ -925,9 +1040,55 @@ def why_page(user, mid):
                        "LEFT JOIN td_users u ON u.id=i.responsible_uid LEFT JOIN td_users a ON a.id=i.added_by_uid WHERE i.id=?", (tid,)).fetchone() if tid else None
     acts = con.execute("SELECT event_date, event_type, initiator, extra FROM td_activity WHERE item_id=? ORDER BY event_date DESC LIMIT 12", (tid,)).fetchall() if tid else []
     notes = con.execute("SELECT posted_at, posted_uid, content FROM td_notes WHERE item_id=? AND is_deleted=0 ORDER BY posted_at DESC LIMIT 8", (tid,)).fetchall() if tid else []
-    users = dict(con.execute("SELECT id, name FROM td_users").fetchall())
+    users = {k: v1.TIDY.get((v or "").strip().lower(), v) for k, v in con.execute("SELECT id, name FROM td_users")}
+    if card: card = dict(card); card["assignee"], card["adder"] = (v1.TIDY.get((card[k] or "").strip().lower(), card[k]) for k in ("assignee", "adder"))
+    return dict(tid=tid, pl=pl, logs=[tuple(r) for r in logs], others=others, src_rows=src_rows, src_title=src_title, card=card,
+                acts=[tuple(a) for a in acts], notes=[tuple(n) for n in notes], users=users)
+
+def ist(x):
+    return coverage._t(x).astimezone(IST).strftime("%d %b %Y, %H:%M IST") if x and coverage._t(x) else "–"
+
+def src_table(rows):
+    trs = "".join(f'<tr><td class="nowrap small mut">{E(ist(t_))}</td><td class="nowrap"><span class="chip {"info" if us else "grey"}">{"Team" if us else "Client"}</span> '
+                  f'{E(who_)}</td><td>{E((txt or "")[:400])}</td></tr>' for t_, who_, txt, us in rows)
+    return f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>Who</th><th>Message</th></tr></thead><tbody>{trs}</tbody></table></div>' if trs else ""
+
+def act_table(acts, notes, users):
+    trs = "".join(f'<tr><td class="nowrap small mut">{E(ist(a[0]))}</td><td>{E(a[1])}</td><td>{E(users.get(str(a[2]), str(a[2] or "")))}</td>'
+                  f'<td class="small mut">{E(_act_text(a[3]))}</td></tr>' for a in acts)
+    trs += "".join(f'<tr><td class="nowrap small mut">{E(ist(n_[0]))}</td><td>comment</td><td>{E(users.get(str(n_[1]), str(n_[1])))}</td>'
+                   f'<td class="small">{E(MENTION.sub("", n_[2] or "")[:300])}</td></tr>' for n_ in notes)
+    return f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody>{trs}</tbody></table></div>' if trs else ""
+
+def log_table(logs):
+    import v1
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    rows_ = "".join(f'<tr><td><span class="chip cno">{E(("Check " if n < 100 else "") + v1.LABEL(n))}</span></td><td>{E(clean((ALL.get(n) or ("", "?"))[1]))}</td>'
+                    f'<td><span class="chip {"ok" if r_ in ("ok", "done") else "late" if r_ == "not done" else "grey"}">'
+                    f'{"Done" if r_ in ("ok", "done") else "Not done" if r_ == "not done" else "Old backlog" if r_ == "old" else E(r_)}</span></td>'
+                    f'<td class="small mut">{E((d_ or "").split("|", 1)[-1])}</td></tr>' for n, r_, d_, _p in logs)
+    return (f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>Check</th><th>The rule</th><th>Result</th><th>Why</th></tr></thead><tbody>{rows_}</tbody></table></div>'
+            if rows_ else '<div class="empty">No other checks logged for this place on the last run.</div>')
+
+def why_page(user, mid):
+    """24 Dec meeting: for every not-done item, the full trail. Which check, what it read, why it decided "not done", why that owner,
+    and every other check run on the same place. Admins only."""
+    import v1
+    con = db()
+    m = con.execute("SELECT * FROM v1_misses WHERE id=?", (mid,)).fetchone()
+    if not m:
+        con.close(); return page("Not found", '<p>This item is not in the list any more (it was closed or the id is wrong).</p>', user)
+    m = dict(m)
+    ALL = {**v1.CHECKS, **v1.BP_CHECKS}
+    area, rule, whose_rule = (ALL.get(m["check_no"]) or ("", "", ""))[:3]
+    whose_rule = ROLE_NAME.get(whose_rule, whose_rule) if m["check_no"] > 1000 else whose_rule
+    checked = con.execute("SELECT checked, note, at FROM v1_checked WHERE check_no=?", (m["check_no"],)).fetchone()
+    run_ = con.execute("SELECT at, ok, detail FROM runs WHERE source='v1'").fetchone()
+    w = why_parts(con, m)
+    tid, pl, logs, others, src_rows, src_title, card, acts, notes, users = (w[k] for k in (
+        "tid", "pl", "logs", "others", "src_rows", "src_title", "card", "acts", "notes", "users"))
     con.close()
-    f = lambda x: (coverage._t(x).astimezone(IST).strftime("%d %b %Y, %H:%M IST") if x and coverage._t(x) else "–")
+    f = ist
     lab = ("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"])
     kind = m.get("kind") or "miss"
     status = ("Counted as not done" if kind == "miss" and not m.get("dup_of") else
@@ -965,27 +1126,17 @@ def why_page(user, mid):
         ("Why this person", E(m.get("owner_why") or "Recorded before 24 Dec; the next run (within 30 min) adds the reason."))])))
     body.append('</div>')
     if src_rows:
-        trs = "".join(f'<tr><td class="nowrap small mut">{E(f(t_))}</td><td class="nowrap"><span class="chip {"info" if us else "grey"}">{"Team" if us else "Client"}</span> '
-                      f'{E(who_)}</td><td>{E((txt or "")[:400])}</td></tr>' for t_, who_, txt, us in src_rows)
         body.append(f'<div class="card"><div class="sec-head">{ICON["chat"] if "chat" in ICON else ICON["list"]}<h2>{E(src_title)}</h2>'
                     f'<span class="pill">{len(src_rows)}</span><span class="hint">newest first, since 1 Dec</span></div>'
-                    f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>Who</th><th>Message</th></tr></thead><tbody>{trs}</tbody></table></div></div>')
+                    f'{src_table(src_rows)}</div>')
     if card:
-        trs = "".join(f'<tr><td class="nowrap small mut">{E(f(a[0]))}</td><td>{E(a[1])}</td><td>{E(users.get(str(a[2]), str(a[2] or "")))}</td>'
-                      f'<td class="small mut">{E(_act_text(a[3]))}</td></tr>' for a in acts)
-        trs += "".join(f'<tr><td class="nowrap small mut">{E(f(n_[0]))}</td><td>comment</td><td>{E(users.get(str(n_[1]), str(n_[1])))}</td>'
-                       f'<td class="small">{E(MENTION.sub("", n_[2] or "")[:300])}</td></tr>' for n_ in notes)
+        trs = act_table(acts, notes, users)
         if trs:
             body.append(f'<div class="card"><div class="sec-head">{ICON["check"]}<h2>What happened on the Todoist card</h2><span class="hint">activity and comments, newest first</span></div>'
-                        f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>When</th><th>What</th><th>Who</th><th>Details</th></tr></thead><tbody>{trs}</tbody></table></div></div>')
-    rows_ = "".join(f'<tr><td><span class="chip cno">{E(("Check " if n < 100 else "") + v1.LABEL(n))}</span></td><td>{E(clean((ALL.get(n) or ("", "?"))[1]))}</td>'
-                    f'<td><span class="chip {"ok" if r_ in ("ok", "done") else "late" if r_ == "not done" else "grey"}">'
-                    f'{"Done" if r_ in ("ok", "done") else "Not done" if r_ == "not done" else "Old backlog" if r_ == "old" else E(r_)}</span></td>'
-                    f'<td class="small mut">{E((d_ or "").split("|", 1)[-1])}</td></tr>' for n, r_, d_, _p in logs)
+                        f'{trs}</div>')
     body.append(f'<div class="card"><div class="sec-head">{ICON["list"]}<h2>Every check run on this {"card" if tid else "place"}</h2><span class="pill">{len(logs)}</span>'
                 f'<span class="hint">the last run, done and not done</span></div>'
-                + (f'<div class="tbl-wrap"><table class="cv-tbl"><thead><tr><th>Check</th><th>The rule</th><th>Result</th><th>Why</th></tr></thead><tbody>{rows_}</tbody></table></div>'
-                   if rows_ else '<div class="empty">No other checks logged for this place on the last run.</div>') + '</div>')
+                + log_table(logs) + '</div>')
     if others:
         body.append(f'<div class="card"><div class="sec-head">{ICON["alert"]}<h2>Other open misses on the same {"card" if tid else "place"}</h2><span class="pill">{len(others)}</span></div>'
                     '<div class="tbl-wrap"><table class="cv-tbl"><tbody>' + "".join(
@@ -1530,6 +1681,9 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/static/style.css":
             return self.send(200, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "style.css"), "rb").read(),
                              "text/css; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
+        if url.path == "/static/board.js":
+            return self.send(200, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "board.js"), "rb").read(),
+                             "text/javascript; charset=utf-8", {"Cache-Control": "public, max-age=3600"})
         if url.path in ("/favicon.ico", "/favicon.svg"):
             return self.send(200, FAVICON, "image/svg+xml", {"Cache-Control": "public, max-age=86400"})
         if url.path == "/robots.txt":
@@ -1549,7 +1703,12 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/why":
             if role != "admin": return self.send(403, page("Admins only", "<p>The trail behind each item is for admins.</p>", u))
             return self.send(200, why_page(u, q.get("id", "")[:200]))
+        if url.path == "/card":
+            if role != "admin": return self.send(403, "")
+            return self.send(200, card_trail(q.get("id", "")[:200]))
         if url.path == "/":
+            view = q.get("view") or ("" if "tab" in q or "cat" in q else "board" if "nd_view=board" in (self.headers.get("Cookie") or "") else "")
+            if view == "board": return self.send(200, not_done_board(u, role))
             return self.send(200, misses_page(u, role, q.get("tab", "all"), q.get("cat", "all")))
         if url.path == "/v1":
             return self.send(200, v1_page(u, q.get("c", "all")[:12]))

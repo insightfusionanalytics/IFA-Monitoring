@@ -244,7 +244,6 @@ def load(con, S):
         for (a,) in con.execute("SELECT DISTINCT author FROM wa_messages WHERE chat_id=? AND author IS NOT NULL AND COALESCE(from_me,0)=0", (g,)):
             c.person_groups.setdefault(a.strip().lower(), set()).add(g)
     c.boards = dict(con.execute("SELECT name, id FROM td_projects WHERE is_deleted=0 AND name IN (%s)" % ",".join("?" * len(BOARDS)), BOARDS).fetchall())
-    TIDY = {"chiragp": "Chirag Pandya", "oresanyatemi": "Temi Oresanya"}
     c.users = {k: TIDY.get((v or "").strip().lower(), v) for k, v in con.execute("SELECT id, name FROM td_users").fetchall()}
     # the CRM: CRM Workflow cards, without the guide cards and the reference / recurring sections
     crm = c.boards.get("CRM Workflow")
@@ -284,6 +283,7 @@ def card_for(c, name, wa_key=None):
         if len(words) >= 2 and not all(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2]): return None
     return card
 
+TIDY = {"chiragp": "Chirag Pandya", "oresanyatemi": "Temi Oresanya"}      # Todoist display names that are not the real name
 NO_OWNER = "Needs an owner"
 
 class Own(str):

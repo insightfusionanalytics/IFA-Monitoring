@@ -113,15 +113,7 @@ def dashboard():
     back = [m for m in d.rows if m.get("kind") == "cleanup"]
     con = db(); getcat = app.v1_category(con); con.close()
     for m in rows + back: m["category"] = getcat(m)
-    # one column per person: a short name ("Temi") joins the one full Todoist name it starts ("Temi Oresanya")
-    fulls = {who_short(m["owner"]) for m in rows if " " in who_short(m["owner"] or "")}
-    def person(o):
-        o = who_short(o) or NO_OWNER
-        if o == "Insight Fusion Analytics": return "Shared login"       # the shared login's own name, without the "(shared login)" tag
-        if o == NO_OWNER or " " in o: return o
-        hit = [f for f in fulls if f.lower().startswith(o.lower() + " ")]
-        return hit[0] if len(hit) == 1 else o
-    for m in rows + back: m["person"] = person(m["owner"])
+    app.set_persons(rows + back)        # one column per person, the same names as the board view
     # CRM: one card per client like the dashboard; the client's column is its first check (all its misses stay in its card)
     CRM_COL.clear()
     for m in sorted((m for m in rows if m["platform"] == "crm"), key=lambda m: m["check_no"]):
