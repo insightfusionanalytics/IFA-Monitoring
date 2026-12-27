@@ -408,9 +408,14 @@ def chat_checks(con, c, names, out, counted):
     # 23 Dec audit (APP-02): a Telegram feed that runs but has saved no group message for 7 days is a source fault; its
     # client groups are not judged on missing data and their open misses stay open.
     week = (c.now - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%S")
+    # 27 Dec: quiet is not broken. telegram_poll proves every 25 min that the bot is in the groups and may read them (state tg_see);
+    # it is a fault when that proof fails, is missing or is older than 2 hours.
     if tg and not con.execute("SELECT 1 FROM tg_messages WHERE time>=? LIMIT 1", (week,)).fetchone():
-        c.faulty["telegram"] = "Telegram feed saved no group message in 7 days (the bot may not see the messages)"
-        tg = []
+        st = dict(con.execute("SELECT k, v FROM state WHERE k IN ('tg_see','tg_see_at')").fetchall())
+        fresh = st.get("tg_see_at", "") >= (c.now - timedelta(hours=2)).isoformat()
+        if not fresh or st.get("tg_see") != "ok":
+            c.faulty["telegram"] = "Telegram saved no group message in 7 days and the bot may not see them" + (f" ({st['tg_see']})" if fresh and st.get("tg_see") else "")
+            tg = []
     wa_run = con.execute("SELECT at FROM runs WHERE source='whatsapp' AND ok=1").fetchone()
     if wa_run and hrs(c.now, t(wa_run[0])) > float(c.S.get("feed_fault_hours") or 3):
         c.faulty["whatsapp"] = f"WhatsApp feed silent since {fmt(t(wa_run[0]))} IST"

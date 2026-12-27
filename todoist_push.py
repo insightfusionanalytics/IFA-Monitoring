@@ -1,15 +1,14 @@
-"""Copy of the dashboard's Not done page in Todoist, folder "Tasks Not Done" (24 Dec meeting with Anmol).
+"""Copy of the dashboard's Not done page in Todoist, folder "Tasks Not Done" (24 and 27 Dec meetings with Anmol).
 
-Agreed in the meeting: every not-done item from every category and every platform in one place in Todoist.
-Layout (category first, platform inside, as in the meeting's example "Project Management 36 = 7 WhatsApp + 1 Telegram + 28 Todoist"):
-  - "Overview (N)": one column per category, one card per platform with its count. All of it at one glance.
-  - One board per category, named with its count like the dashboard's category chip: "Project Management (36)".
-    Columns: Summary, then WhatsApp, Telegram, Todoist · <project> (one per project), Upwork, CRM · <check>.
-    Every platform has a column on every board; a platform with nothing gets a "Nothing not done" card,
-    so no section is ever missing.
-    Cards: one per group, chat or room (WhatsApp, Telegram, Upwork), per Todoist card, per CRM client; each lists every miss on it.
-  - "Old backlog (N)": a column per Todoist project, listed once for cleanup, not counted.
---test compares Todoist with the dashboard: board names against the dashboard's category counts, then miss by miss.
+27 Dec: ONE board instead of thirteen, and the same number in both places.
+  - "Not done (N)": every task the dashboard shows as not done, one card per task, nothing else on the board,
+    so Todoist's own count next to the board is the dashboard's number. Columns = category · platform
+    ("PM · WhatsApp"), the same columns as the dashboard's board grouped by "Category and platform".
+    The person is a label on the card: Display > Group by > Label gives one column per person.
+  - "Old backlog (N)": the old cards, same columns, not counted. A board of its own because Todoist allows
+    300 open tasks and 20 columns per project. If the tasks ever pass that, a second board opens by itself.
+One card = one Todoist task, or one chat, room or CRM client; every miss on it is listed inside.
+--test compares Todoist with the dashboard task by task, both ways.
 Runs after every check run. Nobody is assigned (no notifications). The checks never read these boards.
 Usage: python3 todoist_push.py            (sync)
        python3 todoist_push.py --dry-run  (print the plan, write nothing)
@@ -27,31 +26,14 @@ SITE = os.environ.get("PUBLIC_URL", "https://monitoring.insightfusionanalytics.c
 IST = timezone(timedelta(hours=5, minutes=30))
 FOLDER_NAME = "Tasks Not Done"
 PLAT = {"whatsapp": "WhatsApp", "telegram": "Telegram", "todoist": "Todoist", "upwork": "Upwork", "crm": "CRM"}   # dashboard tab order
-OVERVIEW, BACKLOG = "overview", "backlog"
-SUMMARY = "Summary"
-CRM_COL = {}
-
-
-def categories():
-    import categorize
-    return list(categorize.CATEGORIES)
-
-
-BY_PERSON = ("Project Management", "Sales")      # 24 Dec meeting: PM View B and Sales View A, one column per person
-NO_OWNER = "Needs an owner"
-
-
-def boards_list():
-    out = [OVERVIEW]
-    for c in categories():
-        out.append("cat:" + c)
-        if c in BY_PERSON: out.append("byp:" + c)
-    return out + [BACKLOG]
+MAIN, BACKLOG = "main", "backlog"
+# Todoist cuts a long column name before the platform, so categories are short here (static/board.js has the same list)
+SHORT = {"Project Management": "PM", "Management Tasks": "Management", "Product Development": "Product", "Finance & Legal": "Finance"}
+MAX_TASKS, MAX_COLS = 290, 20          # Todoist: 300 open tasks and 20 sections per project
 
 
 def title(k):
-    if k.startswith("byp:"): return f"{k[4:]} · by person"
-    return {OVERVIEW: "Overview", BACKLOG: "Old backlog"}.get(k, k[4:])
+    return "Old backlog" if k == BACKLOG else "Not done" if k == MAIN else f"Not done, part {k[4:]}"
 
 
 def api(commands=None, **params):
@@ -91,169 +73,77 @@ def esc(t):   # keep Todoist from reading our text as links, labels or mentions
     return (t or "").replace("[", "(").replace("]", ")").replace("@", "＠")
 
 
-def who_short(o):
-    return "Shared login" if "shared login" in (o or "").lower() else (o or "").strip()
-
-
-def lab(no):
-    import v1
-    return ("Check " if no < 100 else "") + v1.LABEL(no)
-
-
-def check_name(no):
-    import v1
-    return short((v1.CHECKS.get(no) or getattr(v1, "BP_CHECKS", {}).get(no) or ("", ""))[1], 40)
+def person_label(p):
+    """One label per person. No spaces, so it can be typed in Todoist's search and filters."""
+    return re.sub(r"[^\w-]+", "_", p or "").strip("_")
 
 
 def dashboard():
-    """The dashboard's Not done page as data: the counted misses and the old backlog, each with its category."""
+    """The dashboard's own cards (the same function draws its board), so both sides start from one list."""
     import app
     d = app.v1_data()
-    rows = app.not_done_rows(d)
-    back = [m for m in d.rows if m.get("kind") == "cleanup"]
-    con = db(); getcat = app.v1_category(con); con.close()
-    for m in rows + back: m["category"] = getcat(m)
-    app.set_persons(rows + back)        # one column per person, the same names as the board view
-    # CRM: one card per client like the dashboard; the client's column is its first check (all its misses stay in its card)
-    CRM_COL.clear()
-    for m in sorted((m for m in rows if m["platform"] == "crm"), key=lambda m: m["check_no"]):
-        CRM_COL.setdefault((m["category"], m["place"] or "Other"), f"CRM · {lab(m['check_no'])} {check_name(m['check_no'])}".strip())
-    return rows, back
+    rows, back, *_ = app.nd_numbers(d)
+    app.set_persons(rows + back)
+    return app.board_cards(rows, {}), app.board_cards(back, {}, old=True)
 
 
-def placement(m, backlog=False):
-    """Where a miss goes: (board, column, card key). Used by the sync and by the test."""
-    p = m["platform"]
-    tid = re.search(r"/task/([A-Za-z0-9]+)", m.get("link") or "")
-    if backlog: return BACKLOG, m["place"] or "Other", ("t:" + tid.group(1)) if tid else f"m:{m['id']}"
-    b = "cat:" + (m["category"] or "Unsorted")
-    if p == "todoist": return b, f"Todoist · {m['place']}", "t:" + (tid.group(1) if tid else m["id"])
-    if p == "crm": return b, CRM_COL.get((m["category"], m["place"] or "Other"), "CRM"), f"p:crm:{m['place'] or 'Other'}"
-    return b, PLAT.get(p, p), f"p:{p}:{m['place'] or 'Other'}"
+def column(c):
+    return f"{SHORT.get(c['cat'], c['cat']) or 'Unsorted'} · {PLAT.get(c['p'], c['p'])}"
 
 
-def card_key(m, backlog=False):
-    b, c, k = placement(m, backlog)
-    return f"{b}|{c}|{k}"
+def col_order(cards):
+    import categorize
+    cats = list(categorize.CATEGORIES)
+    k = lambda c: (cats.index(c["cat"]) if c["cat"] in cats else 99, c["cat"] or "", list(PLAT).index(c["p"]) if c["p"] in PLAT else 9)
+    return [n for n, _ in sorted({column(c): k(c) for c in cards}.items(), key=lambda x: x[1])]
 
 
-def person_place(m):
-    """The by-person boards: the same card as on the category board, in the column of whose miss it is."""
-    _, _, k = placement(m)
-    return "byp:" + m["category"], m["person"], f"{k}|{m['person']}"
-
-
-def person_key(m):
-    b, c, k = person_place(m)
-    return f"{b}|{c}|{k}"
-
-
-def plat_of_col(col):
-    for k, v in PLAT.items():
-        if col == v or col.startswith(v + " · "): return k
-    return ""
-
-
-def desired():
-    rows, back = dashboard()
-    cats = categories()
-    now = datetime.now(timezone.utc)
-    cards = {}
-    for m, bl in [(m, False) for m in rows] + [(m, True) for m in back]:
-        b, col, _ = placement(m, bl)
-        cards.setdefault(card_key(m, bl), {"board": b, "col": col, "misses": [], "plat": m["platform"], "place": m["place"],
-                                           "cat": m["category"]})["misses"].append(m)
-        if not bl and m["category"] in BY_PERSON:
-            b, col, _ = person_place(m)
-            cards.setdefault(person_key(m), {"board": b, "col": col, "misses": [], "plat": m["platform"], "place": m["place"],
-                                             "cat": m["category"]})["misses"].append(m)
-    out = {}
-    for key, c in cards.items():
-        ms = sorted(c["misses"], key=lambda m: (m["check_no"], m["since"] or ""))
-        n = len(ms)
-        counted = c["board"].startswith("cat:")
-        live = counted or c["board"].startswith("byp:")
-        owners = sorted({who_short(m["owner"]) for m in ms} - {""})
-        first = min((m["since"] for m in ms if m["since"]), default=None)
-        days = (now - datetime.fromisoformat(first.replace("Z", "+00:00"))).days if first else 0
-        checks = ", ".join(sorted({lab(m["check_no"]).replace("Check ", "") for m in ms}, key=lambda x: (len(x), x)))
-        name = (re.sub(r"^.*?:\s+(?=\S)", "", ms[0]["title"], count=1) if c["plat"] == "todoist" else c["place"] or "Other")
-        ttl = f"{short(esc(name), 95)}  ·  {n}  ·  checks {checks}  ·  {', '.join(owners[:2]) or 'Needs an owner'}"
-        if c["board"].startswith("byp:"):
-            where = PLAT.get(c["plat"], c["plat"]) + (" · " + c["place"] if c["plat"] == "todoist" else "")
-            ttl = f"{esc(short(where, 40))}  ·  {short(esc(name), 90)}  ·  {n}  ·  checks {checks}"
-        tl = next((m["link"] for m in ms if m["platform"] == "todoist" and "/task/" in (m.get("link") or "")), None)
-        dash = f"{SITE}/group?name={urllib.parse.quote(c['place'] or '')}"
-        lines = [f"**{n} {'miss' if n == 1 else 'misses'}{'' if live else ' (old backlog, not counted)'}**  ·  "
-                 f"**Whose miss:** {', '.join(owners) or 'Needs an owner'}  ·  **Category:** {c['cat']}  ·  **Platform:** {PLAT.get(c['plat'], c['plat'])}  ·  "
-                 f"**Open since:** {days} days", f"[Open on the dashboard]({dash})" + (f"  ·  [Open in Todoist]({tl})" if tl else ""), ""]
-        for m in ms:
-            since = datetime.fromisoformat(m["since"].replace("Z", "+00:00")).astimezone(IST).strftime("%d %b %H:%M") if m["since"] else ""
-            dup = " · counted once with the same client" if m.get("dup_of") else ""
-            lines.append(f"- **{lab(m['check_no'])}** · {esc(short(m['title'], 150))}")
-            lines.append(f"  whose miss: {esc(m['owner'] or '')} · since {since}{dup}")
-            if m.get("detail"): lines.append(f"  {esc(short(m['detail'], 200))}")
-            if m.get("owner_why"): lines.append(f"  why this owner: {esc(short(m['owner_why'], 220))}")
-            lines.append(f"  [Why is this not done?]({SITE}/why?id={urllib.parse.quote(m['id'])})")
-            if m.get("link") and m["platform"] == "crm": lines.append(f"  [CRM card]({m['link']})")
-        desc = "\n".join(lines)
-        if len(desc) > 15000: desc = desc[:14800] + f"\n\n(the list continues on the dashboard: {dash})"
-        prio = 4 if live and days >= 3 else 3 if live else 1          # Todoist 4 = red flag
-        out[key] = {"board": c["board"], "col": c["col"], "cat": c["cat"], "plat": c["plat"], "content": ttl, "description": desc,
-                    "priority": prio, "n": n, "counted": counted, "sort": (-n, name.lower())}
-    # every platform shows on every category board, even with nothing in it
-    for c in cats:
-        b = "cat:" + c
-        have = {plat_of_col(v["col"]) for v in out.values() if v["board"] == b}
-        for p, pn in PLAT.items():
-            if p not in have:
-                out[f"{b}|{pn}|empty"] = {"board": b, "col": pn, "cat": c, "plat": p, "priority": 1, "n": 0, "counted": False, "sort": (0, ""),
-                                          "content": f"Nothing not done on {pn} for {c}", "description":
-                                          f"The dashboard shows 0 not done for {c} on {pn}. This card is here so every platform is shown on every board."}
-    col_n = defaultdict(int)
-    for v in out.values(): col_n[(v["board"], v["col"])] += v["n"]
-    porder = list(PLAT)
-    def col_key(board, col):
-        if board == BACKLOG: return (0, -col_n[(board, col)], col)
-        if board.startswith("byp:"): return (1 if col == NO_OWNER else 0, -col_n[(board, col)], col)
-        if board == OVERVIEW: return (cats.index(col) if col in cats else 99, 0, col)
-        p = plat_of_col(col)
-        return (porder.index(p) if p in porder else 9, -col_n[(board, col)], col)
-    return out, rows, back, col_key
-
-
-def counts(rows, back):
+def split(live):
+    """Which board each column is on: one board, and more only when Todoist's limits force it."""
     n = defaultdict(int)
-    for m in rows:
-        n["cat:" + (m["category"] or "Unsorted")] += 1
-        if (m["category"] or "Unsorted") in BY_PERSON: n["byp:" + m["category"]] += 1
-    n[OVERVIEW] = len(rows)
-    n[BACKLOG] = len(back)
-    return n
-
-
-def overview_cards(want, rows, now):
-    """The Overview board: a column per category, a card per platform with its count and its places."""
-    out = {}
-    for c in categories():
-        b = "cat:" + c
-        tot = sum(1 for m in rows if (m["category"] or "Unsorted") == c)
-        for p, pn in PLAT.items():
-            ms = [m for m in rows if (m["category"] or "Unsorted") == c and m["platform"] == p]
-            places = defaultdict(int)
-            for m in ms: places[m["place"] or "Other"] += 1
-            top = "\n".join(f"- {esc(short(k, 90))}: {v}" for k, v in sorted(places.items(), key=lambda x: -x[1])[:25])
-            more = f"\n- and {len(places) - 25} more" if len(places) > 25 else ""
-            out[f"{OVERVIEW}|{c}|{p}"] = {"board": OVERVIEW, "col": c, "cat": c, "plat": p, "n": 0, "counted": False,
-                "priority": 4 if ms else 1, "sort": (-len(ms), str(porder_i(p))),
-                "content": f"{pn}: {len(ms)} not done" if ms else f"{pn}: 0",
-                "description": (f"**{c}: {tot} not done in all.** {pn}: {len(ms)}. Open the board **{c} ({tot})** for every item.\n\n" + (top + more if ms else "Nothing not done here.")
-                                )}
+    for c in live: n[column(c)] += 1
+    out, k, t, cols = {}, 1, 0, 0
+    for col in col_order(live):
+        if n[col] > 300: raise RuntimeError(f"{col} has {n[col]} tasks; Todoist allows 300 on a board")
+        if t and (t + n[col] > MAX_TASKS or cols >= MAX_COLS): k, t, cols = k + 1, 0, 0
+        out[col] = MAIN if k == 1 else f"main{k}"
+        t += n[col]; cols += 1
     return out
 
 
-def porder_i(p):
-    return list(PLAT).index(p) if p in PLAT else 9
+def build(c, now=None):
+    """The text of one card, from the same data as the dashboard's popup."""
+    ms = c["m"]; n = len(ms); people = list(dict.fromkeys(m["p"] for m in ms))
+    name = c["name"] + (f" ({c['pn']})" if c["p"] == "todoist" and c["pn"] else "")
+    what = ms[0]["t"] if n == 1 else f"{n} misses"
+    dash = f"{SITE}/?view=board#{urllib.parse.quote(c['k'], safe='')}"
+    lines = [f"**{n} {'miss' if n == 1 else 'misses'}{' (old backlog, not counted)' if c['old'] else ''}**  ·  **Whose miss:** {', '.join(people)}  ·  "
+             f"**Category:** {c['cat']}  ·  **Platform:** {PLAT.get(c['p'], c['p'])}",
+             f"[Open this card on the dashboard]({dash})" + (f"  ·  [Open the source]({c['link']})" if c["link"] else ""), ""]
+    for m in ms:
+        lines.append(f"- **{m['c']}** · {esc(short(m['t'], 150))}")
+        lines.append(f"  whose miss: {esc(m['o'] or m['p'])} · since {m['at']}")
+        if m["d"]: lines.append(f"  {esc(short(m['d'], 200))}")
+        if m["w"]: lines.append(f"  why this owner: {esc(short(m['w'], 220))}")
+        lines.append(f"  [Why is this not done?]({SITE}/why?id={urllib.parse.quote(m['id'])})")
+    desc = "\n".join(lines)
+    if len(desc) > 15000: desc = desc[:14800] + f"\n\n(the list continues on the dashboard: {dash})"
+    h = max(m["h"] for m in ms)
+    return {"content": f"{short(esc(name), 150)}  ·  {short(esc(what), 90)}", "description": desc, "labels": [person_label(p) for p in people],
+            "priority": 1 if c["old"] else 4 if h >= 72 else 3, "col": column(c), "n": n, "sort": (-h, c["name"].lower(), c["k"])}
+
+
+def plan():
+    live, back = dashboard()
+    where = split(live)
+    want = {}
+    for c in live: want[c["k"]] = {**build(c), "board": where[column(c)]}
+    for c in back: want[c["k"]] = {**build(c), "board": BACKLOG}
+    if len(want) != len(live) + len(back): raise RuntimeError("two dashboard cards share one key")
+    cols = {b: [c for c in col_order(live) if where[c] == b] for b in dict.fromkeys(where.values())} or {MAIN: []}
+    cols[BACKLOG] = col_order(back)
+    cnt = {b: sum(1 for v in want.values() if v["board"] == b) for b in cols}
+    return want, live, back, cols, cnt
 
 
 def main(dry=False):
@@ -261,230 +151,159 @@ def main(dry=False):
     con = db()
     con.executescript("""CREATE TABLE IF NOT EXISTS td_push (key TEXT PRIMARY KEY, task_id TEXT, project_id TEXT, section TEXT, hash TEXT, at TEXT);
                          CREATE TABLE IF NOT EXISTS td_push_board (cat TEXT PRIMARY KEY, project_id TEXT);""")
-    want, rows, back, col_key = desired()
-    BOARDS = boards_list()
-    total = len(rows)
-    cnt = counts(rows, back)
-    now = datetime.now(IST).strftime("%d %b %Y, %H:%M IST")
-    want.update(overview_cards(want, rows, now))
+    want, live, back, cols, cnt = plan()
+    BOARDS = list(cols)
+    misses = sum(len(c["m"]) for c in live)
+    if dry:
+        for b in BOARDS:
+            print(f"{title(b)} ({cnt[b]})")
+            for c in cols[b]: print(f"   {c}: {sum(1 for v in want.values() if v['board'] == b and v['col'] == c)}")
+        print(f"{len(live)} tasks ({misses} misses) + {len(back)} old backlog"); con.close(); return
     st = api(resource_types=json.dumps(["projects", "sections", "folders", "items"]))
     folder = next((f for f in st.get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
     if not folder: raise RuntimeError(f"Todoist folder '{FOLDER_NAME}' not found")
     projects = {p["id"]: p for p in st["projects"] if not p.get("is_deleted") and not p.get("is_archived")}
     old = dict(con.execute("SELECT cat, project_id FROM td_push_board").fetchall())
-    cmds, plan = [], []
-    if set(old) != set(BOARDS):
-        # a new layout: reuse the boards we made before (cards cleared), make the rest, archive what is left over
-        reuse = [pid for pid in dict.fromkeys(old.values()) if pid in projects]
-        tracked = [r[0] for r in con.execute("SELECT task_id FROM td_push")]
-        live = {i["id"] for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
-        cmds += [cmd("item_delete", {"id": t}) for t in tracked if t in live]
-        keep = {k: old[k] for k in BOARDS if k in old and old[k] in projects}
-        free = [pid for pid in reuse if pid not in keep.values()]
-        boards = dict(keep)
-        for k in BOARDS:
-            if k not in boards and free: boards[k] = free.pop(0)
-        for pid in free:
-            cmds.append(cmd("project_archive", {"id": pid})); plan.append(f"archive left-over board {projects[pid]['name']}")
-        plan.append(f"new layout: reuse {len(boards)} boards, clear {len([t for t in tracked if t in live])} old cards")
-        if not dry:
-            con.execute("DELETE FROM td_push"); con.execute("DELETE FROM td_push_board")
-    else:
-        boards = {k: v for k, v in old.items() if v in projects}
-    new_tmp = []
+    boards = {k: old[k] for k in BOARDS if old.get(k) in projects}
+    cmds, new_tmp = [], []
+    # boards of an earlier layout are archived with their cards, not deleted: they can be opened again in Todoist
+    for k, pid in old.items():
+        if k not in BOARDS and pid in projects: cmds.append(cmd("project_archive", {"id": pid}))
     for k in BOARDS:
-        name = f"{title(k)} ({cnt.get(k, 0)})"
+        name = f"{title(k)} ({cnt[k]})"
+        desc = (("Every task the IFA monitoring dashboard shows as not done: same tasks, same number. Columns are category · platform. "
+                 "For one column per person: Display > Group by > Label. " if k != BACKLOG else
+                 "Old cards from before the checks started, listed once for cleanup. Not counted in Not done. ")
+                + "Rewritten after every check run (every 30 min), so please don't edit here. Red flag: open 3 days or more.")
         if k in boards:
-            if projects[boards[k]]["name"] != name: cmds.append(cmd("project_update", {"id": boards[k], "name": name}))
-            if projects[boards[k]].get("view_style") != "board": cmds.append(cmd("project_update", {"id": boards[k], "view_style": "board"}))
+            p = projects[boards[k]]
+            if p["name"] != name or p.get("view_style") != "board" or p.get("description") != desc:
+                cmds.append(cmd("project_update", {"id": boards[k], "name": name, "view_style": "board", "description": desc}))
         else:
-            t = str(uuid.uuid4()); new_tmp.append(t)
-            cmds.append(cmd("project_add", {"name": name, "workspace_id": folder.get("workspace_id"), "folder_id": folder["id"],
-                                            "view_style": "board"}, t))
-            boards[k] = t; plan.append(f"new board {name}")
-    if dry:
-        print("\n".join(plan)); print(f"{len(want)} cards for {total} misses + {len(back)} old backlog")
-        for k in BOARDS:
-            cols = sorted({v["col"] for v in want.values() if v["board"] == k}, key=lambda c: col_key(k, c))
-            print(f"  {title(k)} ({cnt.get(k, 0)}): " + " | ".join(f"{c} {sum(v['n'] for v in want.values() if v['board'] == k and v['col'] == c)}" for c in cols))
-        con.close(); return
+            t = str(uuid.uuid4()); new_tmp.append(t); boards[k] = t
+            cmds.append(cmd("project_add", {"name": name, "workspace_id": folder.get("workspace_id"), "folder_id": folder["id"], "view_style": "board", "description": desc}, t))
     if cmds:
         ids = send(cmds)
         boards = {k: ids.get(v, v) for k, v in boards.items()}
         share = [e.strip() for e in os.environ.get("TODOIST_PUSH_SHARE", "").split(",") if e.strip()]
-        if share and new_tmp:
-            send([cmd("share_project", {"project_id": ids.get(t, t), "email": e}) for t in new_tmp for e in share])
+        if share and new_tmp: send([cmd("share_project", {"project_id": ids.get(t, t), "email": e}) for t in new_tmp for e in share])
     con.execute("DELETE FROM td_push_board")
     for k, v in boards.items(): con.execute("INSERT INTO td_push_board(cat, project_id) VALUES(?,?)", (k, v))
+    con.execute("DELETE FROM td_push WHERE project_id NOT IN (%s)" % ",".join("?" * len(boards)), list(boards.values()))
     con.commit()
+    if new_tmp: st = api(resource_types=json.dumps(["projects", "sections", "items"]))
     mine = set(boards.values())
-    st = api(resource_types=json.dumps(["projects", "sections", "items"]))
-    items = st["items"]
-    known = {r[0] for r in con.execute("SELECT task_id FROM td_push")}
-    stray = [i for i in items if i.get("project_id") in mine and not i.get("checked") and not i.get("is_deleted") and i["id"] not in known]
-    cmds = [cmd("item_delete", {"id": i["id"]}) for i in stray]
-    sections = defaultdict(dict)
+    items = {i["id"]: i for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
+    have = {r[0]: r[1:] for r in con.execute("SELECT key, task_id, project_id, section, hash FROM td_push")}
+    known = {v[0] for k, v in have.items() if k in want}
+    # 1. anything on the boards that is not on the dashboard goes first (so the 300 limit is never hit half way)
+    extra = [i for i in items.values() if i.get("project_id") in mine and i["id"] not in known]
+    cmds = [cmd("item_delete", {"id": i["id"]}) for i in extra]
+    # 2. columns
+    sections, tmpsec, late = defaultdict(dict), {}, []
     for s in st.get("sections", []):
         if s.get("project_id") in mine and not s.get("is_deleted") and not s.get("is_archived"): sections[s["project_id"]][s["name"]] = s["id"]
-    # a Summary card on each category board and on the backlog board
-    for k in BOARDS:
-        if k == OVERVIEW: continue
-        bycol = defaultdict(int)
-        for v in want.values():
-            if v["board"] == k: bycol[v["col"]] += v["n"]
-        byplat = defaultdict(int)
-        for c_, n_ in bycol.items(): byplat[PLAT.get(plat_of_col(c_), c_)] += n_
-        head = (f"Old backlog: {cnt[BACKLOG]} items, listed once for cleanup, not counted  ·  updated {now}" if k == BACKLOG else
-                f"{title(k)}: {cnt.get(k, 0)} not done  ·  " + "  ·  ".join(f"{c_} {n_}" for c_, n_ in sorted(bycol.items(), key=lambda x: col_key(k, x[0])))
-                + f"  ·  updated {now}" if k.startswith("byp:") else
-                f"{title(k)}: {cnt.get(k, 0)} not done  ·  " + "  ·  ".join(f"{pn} {byplat.get(pn, 0)}" for pn in PLAT.values()) + f"  ·  updated {now}")
-        cols = "\n".join(f"- {c}: {n}" for c, n in sorted(bycol.items(), key=lambda x: col_key(k, x[0])))
-        want[f"{k}|{SUMMARY}|summary"] = {"board": k, "col": SUMMARY, "cat": "", "plat": "", "priority": 1, "n": 0, "counted": False,
-            "sort": (-10**9, ""), "content": head,
-            "description": (f"**By column:**\n{cols}\n\nSame numbers as the dashboard's Not done page"
-                            + (f", category {k[4:]}: {SITE}/?tab=all&cat={urllib.parse.quote(k[4:])}" if k != BACKLOG else f": {SITE}/")
-                            + "\nRed flag = open 3 days or more. Rewritten after every check run (every 30 min); do not edit.")}
-    need = defaultdict(set)
-    for v in want.values(): need[boards[v["board"]]].add(v["col"])
-    tmpsec, colorder = {}, {}
-    for k in BOARDS:
-        pid = boards[k]
-        cols = ([] if k == OVERVIEW else [SUMMARY]) + sorted(need[pid] - {SUMMARY}, key=lambda c: col_key(k, c))
-        colorder[pid] = cols
+    for b in BOARDS:
+        pid = boards[b]
         for name, sid in list(sections[pid].items()):
-            if name not in cols: cmds.append(cmd("section_delete", {"id": sid})); sections[pid].pop(name)
-        for i, name in enumerate(cols):
+            if name not in cols[b]: late.append(cmd("section_delete", {"id": sid})); sections[pid].pop(name)
+        if len(cols[b]) + sum(1 for x in late) > MAX_COLS and late: cmds += late; late = []
+        for i, name in enumerate(cols[b]):
             if name not in sections[pid]:
                 t = str(uuid.uuid4()); cmds.append(cmd("section_add", {"name": name, "project_id": pid, "section_order": i + 1}, t))
                 sections[pid][name] = t; tmpsec[t] = (pid, name)
     ids = send(cmds) if cmds else {}
     for t, (pid, name) in tmpsec.items(): sections[pid][name] = ids.get(t, t)
-    if stray: con.execute("DELETE FROM td_push WHERE task_id IN (%s)" % ",".join("?" * len(stray)), [i["id"] for i in stray])
-    order_cmds = [cmd("project_reorder", {"projects": [{"id": boards[k], "child_order": i + 1} for i, k in enumerate(BOARDS)]})]
-    for k in BOARDS:
-        pid = boards[k]
-        order_cmds.append(cmd("section_reorder", {"sections": [{"id": sections[pid][n], "section_order": i + 1} for i, n in enumerate(colorder[pid])]}))
-        what = ("Every category at one glance: a card per platform with its count." if k == OVERVIEW else
-                "Old cards listed once for cleanup, not counted." if k == BACKLOG else
-                f"Everything not done for {k[4:]}, one column per person (whose miss). Same cards as the {k[4:]} board." if k.startswith("byp:") else
-                f"Everything not done for {title(k)}, every platform.")
-        order_cmds.append(cmd("project_update", {"id": pid, "description":
-            f"{what} Copied from the IFA monitoring dashboard's Not done page after every check run (every 30 min). "
-            "Read only: the next run rewrites it. Red flag: open 3 days or more."}))
-    send(order_cmds)
-    have = {r[0]: r[1:] for r in con.execute("SELECT key, task_id, project_id, section, hash FROM td_push")}
-    live = {i["id"]: i for i in items if not i.get("checked") and not i.get("is_deleted")}
-    cmds, adds, pos = [], {}, defaultdict(int)
+    for i in extra: items.pop(i["id"], None)
+    # 3. cards
+    cmds, wrote, pos = [], {}, defaultdict(int)
     for key, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]):
-        pid = boards[v["board"]]; sid = sections[pid][v["col"]]
-        pos[sid] += 1
-        h = hashlib.md5(json.dumps([v["content"], v["description"],
-                                    v["priority"], pid, v["col"], pos[sid]]).encode()).hexdigest()
-        o = have.get(key)
-        if o and o[0] in live:
-            tid = o[0]
-            if o[3] == h: continue
-            if o[1] != pid or o[2] != v["col"]: cmds.append(cmd("item_move", {"id": tid, "section_id": sid}))
-            cmds.append(cmd("item_update", {"id": tid, "content": v["content"], "description": v["description"], "priority": v["priority"]}))
-            adds[key] = (tid, pid, v["col"], h)
+        pid = boards[v["board"]]; sid = sections[pid][v["col"]]; pos[sid] += 1
+        h = hashlib.md5(json.dumps([v["content"], v["description"], v["labels"], v["priority"], pid, v["col"]]).encode()).hexdigest()
+        o = have.get(key); it = items.get(o[0]) if o else None
+        if it:
+            here = it.get("section_id") == sid
+            if not here: cmds.append(cmd("item_move", {"id": it["id"], "section_id": sid}))
+            if o[3] != h or it.get("content") != v["content"] or sorted(it.get("labels") or []) != sorted(v["labels"]):
+                cmds.append(cmd("item_update", {k_: v[k_] for k_ in ("content", "description", "labels", "priority")} | {"id": it["id"]}))
+            elif here: continue
+            wrote[key] = (it["id"], pid, v["col"], h)
         else:
             t = str(uuid.uuid4())
-            cmds.append(cmd("item_add", {"content": v["content"], "description": v["description"], "project_id": pid, "section_id": sid,
-                                         "priority": v["priority"], "child_order": pos[sid]}, t))
-            adds[key] = (t, pid, v["col"], h)
+            cmds.append(cmd("item_add", {k_: v[k_] for k_ in ("content", "description", "labels", "priority")} | {"project_id": pid, "section_id": sid, "child_order": pos[sid]}, t))
+            wrote[key] = (t, pid, v["col"], h)
+    ids = send(cmds + late) if cmds or late else {}
+    for k, (t, pid, col, h) in wrote.items():
+        con.execute("INSERT OR REPLACE INTO td_push(key, task_id, project_id, section, hash, at) VALUES(?,?,?,?,?,datetime('now'))", (k, ids.get(t, t), pid, col, h))
     gone = [k for k in have if k not in want]
-    for k in gone:
-        if have[k][0] in live: cmds.append(cmd("item_close", {"id": have[k][0]}))
-    ids = send(cmds) if cmds else {}
-    for k, (t, pid, col, h) in adds.items():
-        con.execute("INSERT OR REPLACE INTO td_push(key, task_id, project_id, section, hash, at) VALUES(?,?,?,?,?,datetime('now'))",
-                    (k, ids.get(t, t), pid, col, h))
     for k in gone: con.execute("DELETE FROM td_push WHERE key=?", (k,))
-    in_cards = sum(v["n"] for v in want.values() if v["counted"])
-    ok = in_cards == total
-    run(con, "todoist_push", ok, f"{len(want)} cards for {in_cards} of {total} misses; {len(adds)} written, {len(gone)} ticked off"
-        + ("" if ok else " MISMATCH"))
+    con.commit()
+    # 4. order: columns as on the dashboard, oldest first inside a column
+    tid = dict(con.execute("SELECT key, task_id FROM td_push").fetchall())
+    order, pos = [cmd("section_reorder", {"sections": [{"id": sections[boards[b]][n], "section_order": i + 1} for i, n in enumerate(cols[b])]}) for b in BOARDS if cols[b]], defaultdict(int)
+    seq = []
+    for key, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]):
+        c_ = (v["board"], v["col"]); pos[c_] += 1; it = items.get(tid[key])
+        if not it or it.get("child_order") != pos[c_]: seq.append({"id": tid[key], "child_order": pos[c_]})
+    for i in range(0, len(seq), 200): order.append(cmd("item_reorder", {"items": seq[i:i + 200]}))
+    order.append(cmd("project_reorder", {"projects": [{"id": boards[b], "child_order": i + 1} for i, b in enumerate(BOARDS)]}))
+    send(order)
+    run(con, "todoist_push", True, f"{len(live)} tasks ({misses} misses) and {len(back)} old backlog on Todoist; {len(wrote)} written, {len(extra)} removed")
     con.commit(); con.close()
-    print(f"cards {len(want)}, misses in cards {in_cards} of {total}, written {len(adds)}, ticked off {len(gone)}, removed {len(stray)}")
+    print(f"tasks {len(live)} ({misses} misses), old backlog {len(back)}, written {len(wrote)}, removed {len(extra)}")
 
 
 def test():
-    """Compare Todoist with the dashboard: board names against the dashboard's category counts, then every miss against its card."""
-    rows, back = dashboard()
-    cnt = counts(rows, back)
-    BOARDS = boards_list()
+    """Task by task, both ways: every dashboard task is on Todoist once, in the right column, with every miss and person on it, and Todoist has nothing else."""
+    want, live, back, cols, cnt = plan()
     fails = []
-    try:
-        h = urllib.request.urlopen("http://127.0.0.1:8099/?tab=all&cat=all", timeout=60).read().decode()
-        chips = {urllib.parse.unquote(k): int(a or b) for k, a, b in
-                 re.findall(r'href="/\?tab=all&(?:amp;)?cat=([^"&]+)"[^>]*>[^<(]+?(?: \((\d+)\)|<span>(\d+)</span>)', h)}
-        for c in categories():
-            want = cnt.get("cat:" + c, 0)
-            if chips.get(c, 0) != want: fails.append(f"dashboard category {c} shows {chips.get(c)}, data says {want}")
-        if chips.get("all") not in (None, len(rows)): fails.append(f"dashboard All categories shows {chips.get('all')}, data says {len(rows)}")
-    except Exception as e:
-        fails.append(f"could not read the dashboard page: {e}")
     con = db()
     boards = dict(con.execute("SELECT cat, project_id FROM td_push_board").fetchall())
-    keys = dict(con.execute("SELECT key, task_id FROM td_push").fetchall())
-    con.close()
-    st = api(resource_types=json.dumps(["projects", "sections", "items"]))
-    proj = {p["id"]: p for p in st["projects"]}
-    secs = {s["id"]: s["name"] for s in st["sections"]}
+    keys = dict(con.execute("SELECT key, task_id FROM td_push").fetchall()); con.close()
+    st = api(resource_types=json.dumps(["projects", "sections", "folders", "items"]))
+    proj = {p["id"]: p for p in st["projects"] if not p.get("is_deleted") and not p.get("is_archived")}
+    secs = {s["id"]: s["name"] for s in st["sections"] if not s.get("is_deleted")}
     items = {i["id"]: i for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
-    for k in BOARDS:
-        want = f"{title(k)} ({cnt.get(k, 0)})"
-        if k not in boards or proj.get(boards[k], {}).get("name") != want: fails.append(f"board name: want {want}, have {proj.get(boards.get(k), {}).get('name')}")
-    found = defaultdict(int)
-    grid = defaultdict(int)
-    persons = defaultdict(int)
-    for m, bl in [(m, False) for m in rows] + [(m, True) for m in back]:
-        b, col, _ = placement(m, bl)
-        it = items.get(keys.get(card_key(m, bl)))
-        where = f"{title(b)} / {col} / {m['place']} / {lab(m['check_no'])}"
-        if not it: fails.append("no card: " + where); continue
-        if it["project_id"] != boards.get(b): fails.append("wrong board: " + where); continue
-        if secs.get(it.get("section_id")) != col: fails.append(f"wrong column ({secs.get(it.get('section_id'))}): " + where); continue
-        if esc(short(m["title"], 150)) not in (it.get("description") or ""): fails.append("miss not written in the card: " + where); continue
-        found[b] += 1
-        if not bl: grid[(m["category"] or "Unsorted", m["platform"])] += 1
-        if not bl and m["category"] in BY_PERSON:
-            b2, col2, _ = person_place(m)
-            it2 = items.get(keys.get(person_key(m)))
-            w2 = f"{title(b2)} / {col2} / {m['place']} / {lab(m['check_no'])}"
-            if not it2: fails.append("no card: " + w2)
-            elif it2["project_id"] != boards.get(b2): fails.append("wrong board: " + w2)
-            elif secs.get(it2.get("section_id")) != col2: fails.append(f"wrong column ({secs.get(it2.get('section_id'))}): " + w2)
-            elif esc(short(m["title"], 150)) not in (it2.get("description") or ""): fails.append("miss not written in the card: " + w2)
-            else:
-                found[b2] += 1; persons[(b2, col2)] += 1
-    # every platform column on every category board
-    for c in categories():
-        pid = boards.get("cat:" + c)
-        cols = {secs.get(i.get("section_id")) for i in items.values() if i["project_id"] == pid}
-        for p, pn in PLAT.items():
-            if not any(x == pn or (x or "").startswith(pn + " · ") for x in cols): fails.append(f"{c}: no {pn} column")
-    # the Overview numbers equal the dashboard's
-    ov = boards.get(OVERVIEW)
-    for i in items.values():
-        if i["project_id"] != ov: continue
-        c = secs.get(i.get("section_id")); mm = re.match(r"(\w+): (\d+)", i["content"])
-        if c and mm:
-            p = next((k for k, v in PLAT.items() if v == mm.group(1)), None)
-            if p and int(mm.group(2)) != sum(1 for m in rows if (m["category"] or "Unsorted") == c and m["platform"] == p):
-                fails.append(f"Overview {c} / {mm.group(1)} says {mm.group(2)}")
-    extra = [i for i in items.values() if i["project_id"] in boards.values() and i["id"] not in set(keys.values())]
-    if extra: fails.append(f"{len(extra)} cards on the boards that this sync did not write")
-    print(f"{'Board':<34}{'dashboard':>10}{'found':>8}   " + "  ".join(f"{v:>9}" for v in PLAT.values()))
-    for k in BOARDS:
-        if k == OVERVIEW: continue
-        line = f"{title(k):<34}{cnt.get(k, 0):>10}{found[k]:>8}   "
-        if k.startswith("cat:"): line += "  ".join(f"{grid[(title(k), p)]:>9}" for p in PLAT)
-        if k.startswith("byp:"): line += "  ".join(f"{c_[:16]} {n_}" for (b_, c_), n_ in sorted(persons.items(), key=lambda x: -x[1]) if b_ == k)
-        print(line)
-    print(f"{'Total counted':<34}{len(rows):>10}{sum(v for k, v in found.items() if k.startswith('cat:')):>8}")
+    folder = next((f["id"] for f in st.get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
+    others = [p["name"] for p in proj.values() if p.get("folder_id") == folder and p["id"] not in boards.values()]
+    if others: fails.append(f"other boards in the folder: {others}")
+    try:                     # the numbers as a person reads them on the page
+        h = urllib.request.urlopen("http://127.0.0.1:8099/?view=list", timeout=60).read().decode()
+        shown = int(re.search(r'All categories \((\d+)\)', h).group(1)); menu = int(re.search(r'<span class="count">(\d+)</span>', h).group(1))
+        if not shown == menu == len(live): fails.append(f"dashboard page says {shown}, menu {menu}, data {len(live)}")
+        for cat in {c["cat"] for c in live}:
+            m = re.search(re.escape(cat.replace("&", "&amp;")) + r" \((\d+)\)", h); n = sum(c["cat"] == cat for c in live)
+            if not m or int(m.group(1)) != n: fails.append(f"dashboard category {cat}: page {m and m.group(1)}, data {n}")
+    except Exception as e:
+        fails.append(f"could not read the dashboard page: {e}")
+    used, good = set(), defaultdict(int)
+    for k, v in want.items():
+        it = items.get(keys.get(k)); w = f"{v['col']} / {v['content'][:70]}"; bad = len(fails)
+        if not it: fails.append("missing on Todoist: " + w); continue
+        if it["id"] in used: fails.append("one card used twice: " + w)
+        used.add(it["id"])
+        if it["project_id"] != boards.get(v["board"]): fails.append("wrong board: " + w)
+        if secs.get(it.get("section_id")) != v["col"]: fails.append(f"wrong column ({secs.get(it.get('section_id'))}): " + w)
+        if it["content"] != v["content"]: fails.append(f"title differs ({it['content'][:60]}): " + w)
+        if sorted(it.get("labels") or []) != sorted(v["labels"]): fails.append(f"person differs ({it.get('labels')}): " + w)
+        if (it.get("description") or "").count("Why is this not done?") != min(v["n"], v["description"].count("Why is this not done?")): fails.append("misses inside the card differ: " + w)
+        if len(fails) == bad: good[(v["board"], v["col"])] += 1
+    for b, pid in boards.items():
+        on = [i for i in items.values() if i["project_id"] == pid]
+        if len(on) != cnt.get(b, 0): fails.append(f"{title(b)}: Todoist counts {len(on)}, dashboard {cnt.get(b, 0)}")
+        if proj.get(pid, {}).get("name") != f"{title(b)} ({cnt.get(b, 0)})": fails.append(f"board name is {proj.get(pid, {}).get('name')}")
+        for i in on:
+            if i["id"] not in used: fails.append(f"extra on Todoist: {i['content'][:80]}")
+    print(f"{'Column':<44}{'dashboard':>10}{'Todoist':>9}{'same':>7}")
+    for b in cols:
+        for c in cols[b]:
+            n = sum(1 for v in want.values() if v["board"] == b and v["col"] == c)
+            t = sum(1 for i in items.values() if i["project_id"] == boards.get(b) and secs.get(i.get("section_id")) == c)
+            print(f"{('old: ' if b == BACKLOG else '') + c:<44}{n:>10}{t:>9}{good[(b, c)]:>7}")
+    print(f"{'Not done':<44}{len(live):>10}{sum(1 for i in items.values() for b, p in boards.items() if b != BACKLOG and i['project_id'] == p):>9}   {sum(len(c['m']) for c in live)} misses inside")
+    print(f"{'Old backlog':<44}{len(back):>10}{sum(1 for i in items.values() if i['project_id'] == boards.get(BACKLOG)):>9}")
     print(f"problems: {len(fails)}")
-    for f in fails[:30]: print("  " + f)
+    for f in fails[:40]: print("  " + f)
     return not fails
 
 

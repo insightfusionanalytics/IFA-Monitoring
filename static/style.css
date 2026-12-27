@@ -539,7 +539,7 @@ details.card-row > .tblwrap { background: #fcfcfd; border-top: 1px solid var(--l
 .flag.f-pink { background: #fde9f3; color: #b0246b; border-color: #f6cbe0; }
 .flag.f-grey { background: #f2f2f7; color: #6e6e73; border-color: #e5e5ea; }
 .grpbox { border-bottom: 1px solid var(--line, #eee); background: #fcfcfd; }
-.grp-head { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start; padding: 14px 18px 6px; }
+.grp-head, .grpbox > .row { display: grid; grid-template-columns: auto 1fr auto; gap: 14px; align-items: start; padding: 14px 18px 6px; }
 .grp-title { font-weight: 650; font-size: 14.5px; color: var(--ink, #1d1d1f); }
 .grp-line { font-size: 13px; color: var(--mut, #6e6e73); margin-top: 2px; }
 details.subs { padding: 0 18px 10px 64px; }
@@ -913,7 +913,7 @@ body:has(.bd-main) { background: #fbfbfc; }
 .cd-miss .quote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cd-act { display: flex; gap: 8px; margin-top: 14px; }
 .cd-main .tbl-wrap { border-top: 1px solid var(--line); overflow: auto; max-height: 380px; }
-.cd-main .cv-tbl th { background: none; padding-left: 0; } .cd-main .cv-tbl td { padding: 13px 14px 13px 0; }
+.cd-main .cv-tbl th { background: #fff; box-shadow: 0 1px 0 #e6e8f0; padding-left: 0; } .cd-main .cv-tbl td { padding: 13px 14px 13px 0; }
 .cd-main .cv-tbl td { vertical-align: top; font-size: 13px; overflow-wrap: anywhere; }
 .cd-side { background: #f7f8fa; padding: 28px 26px 32px; }
 .cd-open { width: 100%; justify-content: center; margin-bottom: 8px; }
@@ -992,3 +992,14 @@ body:has(.bd-main) { background: #fbfbfc; }
 .grabbing .bd-go { opacity: 0 !important; visibility: hidden !important; }
 @media (hover: none) { .bd-go { display: none; } }
 @media (prefers-reduced-motion: reduce) { .bd-go { transition: none; } }
+
+/* 27 Dec: a column counts tasks, the same number as Todoist; its misses stand beside it */
+.kcol > header small.k-mi { margin-left: -2px; color: #656c7b; font-size: 12.5px; white-space: nowrap; }
+.kcol > header h2 { flex: 0 1 auto; }
+.kcol > header .k-mi + .k-reset, .kcol > header .k-mi + a { margin-left: auto; }
+
+.grpbox > .row { border-bottom: 0; background: transparent; }
+/* misses inside a task: number, age and Why stay on the right, in one line */
+.subrows > .row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 12px; align-items: start; }
+.subrows > .row .side-r { flex-direction: row; align-items: center; }
+@media (max-width: 760px) { .subrows > .row { grid-template-columns: 26px minmax(0, 1fr); } .subrows > .row .side-r { grid-column: 2; flex-wrap: wrap; justify-content: flex-start; } details.subs { padding-left: 16px; } }

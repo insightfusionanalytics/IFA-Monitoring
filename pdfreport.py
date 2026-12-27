@@ -110,28 +110,32 @@ def daily(d, rows, getcat, PLAT, LABEL, clean, IST, tparse, cats):
     """Daily misses report: totals, by platform and category, then every check with its misses."""
     v1 = d.v1
     now = datetime.now(IST)
+    import app
+    N = app.nd_tasks            # one number everywhere: tasks, as on the dashboard and on Todoist
+    app.set_persons(rows)
     for m in rows: m.setdefault("category", getcat(m))
-    pdf = Doc("Daily misses report", f"{now.strftime('%A %d %b %Y, %H:%M IST')}. Every counted miss of every live check; "
-              "the same numbers as the dashboard's Not done page. Read only.")
-    back = sum(1 for m in d.rows if m.get("kind") == "cleanup")
+    pdf = Doc("Daily misses report", f"{now.strftime('%A %d %b %Y, %H:%M IST')}. Every task that is not done; "
+              "the same numbers as the dashboard's Not done page and the Todoist board. One task can have several misses. Read only.")
+    back = N([m for m in d.rows if m.get("kind") == "cleanup"])
     clients = len({(m["platform"], m["place"]) for m in rows if m["check_no"] in (5, 10, 19)})
-    pdf.kpis([(len(rows), "Not done", RED if rows else GREEN), (clients, "Clients waiting", AMBER if clients else GREEN),
+    pdf.kpis([(N(rows), f"Tasks not done ({len(rows)} misses)", RED if rows else GREEN), (clients, "Clients waiting", AMBER if clients else GREEN),
               (back, "Old backlog (not counted)", None), (sum(1 for h in d.health), "Feed faults", RED if d.health else GREEN)])
     if d.health:
         for h in d.health: pdf.note(f"SYSTEM FAULT, not a person's miss: {h['label']} feed silent, last data {h['ago']}.", RED)
     # category x platform grid
     pdf.h2("Not done by category and platform")
-    grid = [[c] + [str(sum(1 for m in rows if m["category"] == c and m["platform"] == p)) for p in PLAT]
-            + [str(sum(1 for m in rows if m["category"] == c))] for c in cats]
+    grid = [[c] + [str(N([m for m in rows if m["category"] == c and m["platform"] == p])) for p in PLAT]
+            + [str(N([m for m in rows if m["category"] == c]))] for c in cats]
     grid = [g for g in grid if g[-1] != "0"] or grid[:1]
-    grid.append(["Total"] + [str(sum(1 for m in rows if m["platform"] == p)) for p in PLAT] + [str(len(rows))])
+    grid.append(["Total"] + [str(N([m for m in rows if m["platform"] == p])) for p in PLAT] + [str(N(rows))])
     pdf.tbl(["Category"] + list(PLAT.values()) + ["Total"], grid, (34,) + (13,) * len(PLAT) + (13,),
             align=("LEFT",) + ("RIGHT",) * (len(PLAT) + 1))
     # by person
     pdf.h2("Not done by whose miss")
     who = {}
-    for m in rows: who[m["owner"] or "Needs an owner"] = who.get(m["owner"] or "Needs an owner", 0) + 1
-    pdf.tbl(["Whose miss", "Not done"], [[k, str(v)] for k, v in sorted(who.items(), key=lambda x: -x[1])], (80, 20), align=("LEFT", "RIGHT"))
+    for m in rows: who.setdefault(m["person"], []).append(m)
+    pdf.tbl(["Whose miss", "Tasks", "Misses"], [[k, str(N(v)), str(len(v))] for k, v in sorted(who.items(), key=lambda x: (-N(x[1]), x[0]))], (70, 20, 20), align=("LEFT", "RIGHT", "RIGHT"))
+    pdf.note("A task that two people missed something on is listed under both, so this column adds up to more than the total.")
     # each check
     ALL = {**v1.CHECKS, **v1.BP_CHECKS}
     pdf.h2("Every check")
@@ -141,7 +145,7 @@ def daily(d, rows, getcat, PLAT, LABEL, clean, IST, tparse, cats):
     for no, w in ALL.items():
         items = d.counted(no)
         if not items or no == 23: continue
-        pdf.h2(f"{LABEL(no)}  ·  {clean(w[1])}", f"{len(items)} not done")
+        pdf.h2(f"{LABEL(no)}  ·  {clean(w[1])}", f"{len(items)} miss" + ("" if len(items) == 1 else "es"))
         pdf.tbl(["Platform", "Group, project or client", "Item", "Whose miss", "Since"],
                 [[PLAT.get(m["platform"], m["platform"]), _s(m["place"], 60), _s(clean(m["title"]), 120), _s(m["owner"], 40), _since(m, IST, tparse)]
                  for m in sorted(items, key=lambda m: (m["platform"], m["place"] or ""))],
@@ -159,11 +163,12 @@ def team(today, people, misses, only=None):
     pdf = Doc("Team today" + (f": {order[0][0]}" if only and order else ""),
               f"{d.strftime('%A %d %b %Y')}. Each person's open Todoist cards by who they are assigned to: overdue first, then due today. "
               "Cards in a Completed column are left out.")
+    import app
     tot = lambda k: sum(len(p[k]) for _, p in order)
     pdf.kpis([(len(order), "People", None), (tot("overdue"), "Overdue cards", RED if tot("overdue") else GREEN),
-              (tot("today"), "Due today", AMBER if tot("today") else None), (sum(misses.get(w, 0) for w, _ in order), "Misses open", None)])
+              (tot("today"), "Due today", AMBER if tot("today") else None), (misses.get(order[0][0], 0) if only and order else app.not_done_count(), "Tasks not done", None)])
     pdf.h2("Workload")
-    pdf.tbl(["Person", "Overdue", "Due today", "Later or no date", "Misses open"],
+    pdf.tbl(["Person", "Overdue", "Due today", "Later or no date", "Not done"],
             [[w, str(len(p["overdue"])), str(len(p["today"])), str(len(p["later"]) + len(p["nodate"])), str(misses.get(w, 0))] for w, p in order],
             (70, 26, 26, 32, 28), align=("LEFT", "RIGHT", "RIGHT", "RIGHT", "RIGHT"), red_col=1)
     def late(due):

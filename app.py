@@ -274,14 +274,14 @@ def why_btn(m):
     if getattr(REQ, "role", None) != "admin" or not m.get("id"): return ""
     return f'<a class="btn sm ghost why" href="/why?id={urllib.parse.quote(m["id"])}" title="Which check, what it read, how it decided, why this owner">Why?</a>'
 
-def v1_item(m, show_open=True):
+def v1_item(m, show_open=True, cls="row"):
     since = coverage._t(m["since"])
     when = since.astimezone(IST).strftime("%d %b, %H:%M") if since else ""
     ev = f'<div class="quote">{E(m["evidence"])}</div>' if m["evidence"] else ""
     lnk = (f'<a class="btn sm ghost" href="{E(m["link"])}" target="_blank" rel="noopener">{ICON["ext"]}Open</a>' if m["link"] and show_open else "")
     dup = ' <span class="chip grey">counted once with the same client</span>' if m.get("dup_of") else ""
     import v1
-    return (f'<div class="row"><div class="av pl">{ICON[PICON.get(m["platform"], "file")]}</div>'
+    return (f'<div class="{cls}"><div class="av pl">{ICON[PICON.get(m["platform"], "file")]}</div>'
             f'<div><div class="who"><span>{E(m["title"])}</span>{dup}</div>'
             f'<div class="line2"><a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a> · whose miss: <b>{E(m["owner"] or "")}</b></div>'
             f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
@@ -295,33 +295,36 @@ def card_key(m):
     mm = re.search(r"/task/([A-Za-z0-9]+)", m.get("link") or "")
     return ("todoist", mm.group(1)) if mm else None
 
-def items_html(ms, dupcards=None):
-    """Rule from 22 Dec: one task caught by several checks is shown once, with every check as a coloured flag. Counts stay per check."""
+def items_html(ms, dupcards=None, by_task=False):
+    """Rule from 22 Dec: one task caught by several checks is shown once, with every check as a coloured flag. Counts stay per check.
+    by_task (27 Dec, Not done page): one row per task, exactly the cards of the board and of Todoist; its misses open inside."""
     import v1
     groups, order = {}, []
     for m in ms:
-        k = card_key(m) or ("one", m["id"])
+        k = ("task", board_key(m)) if by_task else card_key(m) or ("one", m["id"])
         if k not in groups: order.append(k)
         groups.setdefault(k, []).append(m)
     html = []
     for k in order:
         g = groups[k]
-        dup_card = dupcards and k[0] == "todoist" and k[1] in dupcards
+        tid = (card_key(g[0]) or (0, 0))[1] if g[0]["platform"] == "todoist" or not by_task else None
+        dup_card = dupcards and tid in dupcards
         if len(g) == 1 and not dup_card:
             html.append(v1_item(g[0])); continue
         g.sort(key=lambda m: (m["check_no"] != 24, m["check_no"], m["since"] or ""))
-        title = CARD_TITLE.sub("", g[0]["title"], count=1) or g[0]["title"]
+        title = (g[0]["place"] if by_task and g[0]["platform"] != "todoist" else CARD_TITLE.sub("", g[0]["title"], count=1)) or g[0]["title"]
+        same = {"todoist": "task", "crm": "client", "upwork": "room"}.get(g[0]["platform"], "chat") if by_task else "task"
         nos = [m["check_no"] for m in g]
-        flags = (f'<span class="flag f-ink">Same task · {len(g)} misses</span>' if len(g) > 1 else "")
+        flags = (f'<span class="flag f-ink">Same {same} · {len(g)} misses</span>' if len(g) > 1 else "")
         flags += (f'<span class="flag f-red">Date moved ×{nos.count(24)}</span>' if nos.count(24) > 1 else "")
-        flags += (f'<span class="flag f-pink" title="{E(dupcards[k[1]])}">Duplicate card on this board</span>' if dup_card else "")
+        flags += (f'<span class="flag f-pink" title="{E(dupcards[tid])}">Duplicate card on this board</span>' if dup_card else "")
         flags += "".join(f'<span class="flag {FLAG.get(n, "f-grey")}">{E(("Check " if n < 100 else "") + v1.LABEL(n))}</span>'
                          for n in sorted(set(nos)))
         owners = sorted({m["owner"] or "" for m in g} - {""})
         first = min((coverage._t(m["since"]) for m in g if m["since"]), default=None)
         lnk = next((m["link"] for m in g if m.get("link")), "")
-        sub = "".join(v1_item(m, show_open=False) for m in g)        # each miss stays its own row: counts stay per check
-        html.append(f'<div class="grpbox"><div class="grp-head"><div class="av pl">{ICON[PICON.get(g[0]["platform"], "file")]}</div>'
+        sub = "".join(v1_item(m, show_open=False, cls="row sub" if by_task else "row") for m in g)        # each miss stays its own row: counts stay per check
+        html.append(f'<div class="grpbox"><div class="{"row" if by_task else "grp-head"}"><div class="av pl">{ICON[PICON.get(g[0]["platform"], "file")]}</div>'
                     f'<div><div class="grp-title">{E(title)}</div><div class="flags">{flags}</div>'
                     f'<div class="grp-line"><a class="plink" href="/group?name={urllib.parse.quote(g[0]["place"] or "")}">{E(g[0]["place"])}</a>'
                     f' · whose miss: <b>{E(", ".join(owners))}</b></div></div>'
@@ -338,6 +341,12 @@ def duplicate_cards(con):
         for i in (ids or "").split(","):
             out[i] = f"{len(ids.split(','))} open cards on this board have this same title"
     return out
+
+def nd_tasks(ms):
+    """27 Dec: THE number, everywhere. One task = one card: a Todoist task, or a chat, room or client. The same cards are on Todoist."""
+    return len({board_key(m) for m in ms})
+
+def nmiss(n): return f"{n:,} miss" + ("" if n == 1 else "es")
 
 def nd_numbers(d):
     """The numbers on top of the Not done page. One place, so the list and the board can never disagree."""
@@ -436,11 +445,11 @@ def not_done_board(user, role):
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
     svg = lambda d_: f'<svg viewBox="0 0 24 24" aria-hidden="true">{d_}</svg>'
-    out = [f'<div class="head bd-head"><div><h1>Not done</h1><p title="Rules checked {E(when)}, refreshed every 30 min"><b>{len(allmain)}</b> not done<i>·</i>{waiting} {"client" if waiting == 1 else "clients"} waiting<i>·</i>{closed} closed in 24 h<i>·</i>checked {E(when)}</p></div>'
+    out = [f'<div class="head bd-head"><div><h1>Not done</h1><p title="Rules checked {E(when)}, refreshed every 30 min"><b>{nd_tasks(allmain)}</b> not done<i>·</i>{nmiss(len(allmain))} in them<i>·</i>{waiting} {"client" if waiting == 1 else "clients"} waiting<i>·</i>{closed} closed in 24 h<i>·</i>checked {E(when)}</p></div>'
            f'<div class="bd-tools"><label class="bd-find">{svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')}<input id="bq" type="search" placeholder="Search" aria-label="Search client, card, person or check"></label>'
            f'<details class="bd-disp" id="bdisp"><summary>{svg('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>')}<span id="bdlab">Group: Category</span></summary><div class="bd-pop">'
            '<h3>Group by</h3><div class="bd-opts" role="group" aria-label="Group by">'
-           + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
+           + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("cp", "Category and platform (as in Todoist)"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
            + f'</div><h3>Show only</h3><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
            f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select></div></details>'
            f'{view_switch("board")}<a class="bd-ic" href="/v1/report.pdf" title="Daily report (PDF)" aria-label="Daily report (PDF)">{ICON["file"]}</a></div></div>'] + nd_alerts(d)
@@ -456,7 +465,7 @@ def not_done_board(user, role):
                '<div class="cd-body" id="cd-body" tabindex="-1"></div></div></dialog>'
                '<noscript>The board needs JavaScript. <a href="/?view=list">Open the list view</a>.</noscript>')
     out.append(f'<script type="application/json" id="bdata">{js}</script><script src="/static/board.js?v={JS_VER}"></script>')
-    return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)}).replace('<main class="main">', '<main class="main bd-main">', 1)
+    return page("Not done", "".join(out), user, "notdone", {"not_done": nd_tasks(allmain)}).replace('<main class="main">', '<main class="main bd-main">', 1)
 
 def card_trail(mid):
     """The rest of a board popup: messages the checks read, card activity, and every check run. Admins only, like the Why page."""
@@ -488,18 +497,18 @@ def misses_page(user, role, tab, catf="all"):
     con.close()
     allmain, back, waiting, closed, when = nd_numbers(d)
     main = allmain if catf == "all" else [m for m in allmain if m["category"] == catf]
-    out = [f'<div class="head"><div><h1>Not done</h1><p>Every miss counted today by the V1 checks, on every platform. Rules checked {E(when)}. '
+    out = [f'<div class="head"><div><h1>Not done</h1><p>Every task that is not done, on every platform. One task can have several misses. Rules checked {E(when)}. '
            f'Data from 1 Dec 2026. Refreshes every 30 min.</p></div><div class="tools"><a class="btn ghost" href="/v1/report.pdf">{ICON["file"]}Daily report (PDF)</a>{view_switch("list")}</div></div>'] + nd_alerts(d)
     out.append('<div class="grid g4">')
-    out.append(stat(len(allmain), "Not done", "counted today, since 1 Dec", "late" if allmain else "ok"))
+    out.append(stat(nd_tasks(allmain), "Not done", f"tasks, with {nmiss(len(allmain))} in them", "late" if allmain else "ok"))
     out.append(stat(waiting, "Clients waiting", "chats and rooms with no real reply"))
-    out.append(stat(len(back), "Old backlog", "late before 1 Dec or before switch-on, not counted", href="/v1?c=cleanup"))
+    out.append(stat(nd_tasks(back), "Old backlog", "tasks late before 1 Dec or before switch-on, not counted", href="/v1?c=cleanup"))
     out.append(stat(closed, "Closed in 24 h", "replied, done or moved", "ok" if closed else ""))
     out.append('</div>')
     qc = "&cat=" + urllib.parse.quote(catf)
-    ptabs = [("all", f"All ({len(main)})")] + [(p, f"{n} ({sum(m['platform'] == p for m in main)})") for p, n in PLAT.items()]
+    ptabs = [("all", f"All ({nd_tasks(main)})")] + [(p, f"{n} ({nd_tasks([m for m in main if m['platform'] == p])})") for p, n in PLAT.items()]
     order = list(categorize.CATEGORIES) + [c for c in sorted({m["category"] for m in allmain}) if c not in categorize.CATEGORIES]
-    cats = [("all", f"All categories ({len(allmain)})")] + [(c, f"{c} ({sum(m['category'] == c for m in allmain)})") for c in order
+    cats = [("all", f"All categories ({nd_tasks(allmain)})")] + [(c, f"{c} ({nd_tasks([m for m in allmain if m['category'] == c])})") for c in order
                                                             if any(m["category"] == c for m in allmain)]
     sp = lambda v: E(v)              # the count stays in brackets in the link text: Anmol's test pack reads "WhatsApp (8)"
     out.append('<div class="card nd-filters"><div class="nd-frow"><span class="nd-flab">Platform</span><div class="cv-seg">' +
@@ -511,8 +520,8 @@ def misses_page(user, role, tab, catf="all"):
                '<button class="btn sm ghost" type="button" onclick="tog(false)">Collapse all</button></div></div>')
     import v1 as _v1
     if tab == "all":
-        nb = len(back if catf == "all" else [m for m in back if m["category"] == catf])
-        tl = [(p, n_, sum(m["platform"] == p for m in main)) for p, n_ in PLAT.items()]
+        nb = nd_tasks(back if catf == "all" else [m for m in back if m["category"] == catf])
+        tl = [(p, n_, nd_tasks([m for m in main if m["platform"] == p])) for p, n_ in PLAT.items()]
         out.append('<div class="ck-tiles nd-tiles">' + "".join(
             f'<a class="ck-tile" href="#pl-{p}" onclick="ndo(\'pl-{p}\')"><span class="ck-tile-t">{E(n_)}</span><b class="{"tm-red" if c_ else "mut"}">{c_}</b>'
             f'<span class="mut small">not done</span></a>' for p, n_, c_ in tl)
@@ -524,9 +533,9 @@ def misses_page(user, role, tab, catf="all"):
         mine = sorted([m for m in main if m["platform"] == p], key=lambda m: (m["category"], m["place"] or "", m["check_no"], m["since"] or ""))
         cats = [(c, [m for m in mine if m["category"] == c]) for c in order]
         cats = [(c, inc) for c, inc in cats if inc]
-        chips = "".join(f'<span class="cv-cat {CAT_CLS.get(c, "c8")}">{E(c)} <b>{len(inc)}</b></span>' for c, inc in cats)
+        chips = "".join(f'<span class="cv-cat {CAT_CLS.get(c, "c8")}">{E(c)} <b>{nd_tasks(inc)}</b></span>' for c, inc in cats)
         out.append(f'<details class="card plat nd-plat" id="pl-{p}"{" open" if single and mine else ""}><summary class="sec-head"><span class="ck-caret"></span><span class="cv-ico">{ICON[PICON.get(p, "file")]}</span><h2>{E(pname)}</h2>'
-                   f'<span class="pill">{len(mine)}</span><span class="hint">not done</span><span class="chips-r">{chips}</span>'
+                   f'<span class="pill">{nd_tasks(mine)}</span><span class="hint">not done · {nmiss(len(mine))}</span><span class="chips-r">{chips}</span>'
                    f'<span class="caret"></span></summary>')
         if not mine:
             out.append('<div class="empty">Nothing missed here.</div></details>'); continue
@@ -534,15 +543,15 @@ def misses_page(user, role, tab, catf="all"):
             checks = sorted({_v1.LABEL(m["check_no"]) for m in ms}, key=str)
             pr = pname_rows.get((p, place))
             lab = label_chip(pr.get("label"), labels) if pr and pr.get("label") else ""
-            tasks = len({card_key(m) or m["id"] for m in ms})
+            tasks = nd_tasks(ms)
             frm = (f'<div class="lblbar">{label_form(pr, labels, "/?tab=" + tab + "&cat=" + urllib.parse.quote(catf))}</div>'
                    if pr and role == "admin" and (cat is None) else "")
             return (f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(place)}</span>{lab}'
-                    f'<span class="mini" title="{len(ms)} misses counted">{len(ms)}</span>'
-                    + (f'<span class="mini">{tasks} tasks</span>' if tasks != len(ms) else "")
+                    f'<span class="mini" title="tasks not done">{tasks}</span>'
+                    + (f'<span class="muted-r" style="margin-left:0">{nmiss(len(ms))}</span>' if tasks != len(ms) else "")
                     + (f'<span class="cv-cat {CAT_CLS.get(cat, "c8")}">{E(cat)}</span>' if cat else "")
                     + f'<span class="muted-r">checks {E(", ".join(checks[:6]))}</span><span class="caret"></span></summary>'
-                    + frm + '<div class="rows">' + items_html(ms, dupcards) + '</div></details>')
+                    + frm + '<div class="rows">' + items_html(ms, dupcards, by_task=True) + '</div></details>')
         sorted_, unsorted_ = {}, {}
         for m in mine:
             (unsorted_ if m["category"] == "Unsorted" else sorted_).setdefault(m["place"] or "Other", []).append(m)
@@ -552,7 +561,7 @@ def misses_page(user, role, tab, catf="all"):
             for place, ms in sorted(sorted_.items(), key=lambda x: -len(x[1])):
                 out.append(place_block(place, ms, ms[0]["category"]))
         if unsorted_:
-            n_u = sum(len(v) for v in unsorted_.values())
+            n_u = nd_tasks([m for v in unsorted_.values() for m in v])
             out.append(f'<details class="cat unsorted"><summary class="cat-head">Unsorted <span class="pill">{n_u}</span>'
                        f'<span class="muted-r">{len(unsorted_)} {unit} not sorted yet: <a href="/sort">sort them</a></span><span class="caret"></span></summary>'
                        + "".join(place_block(pl_, ms) for pl_, ms in sorted(unsorted_.items(), key=lambda x: -len(x[1]))) + '</details>')
@@ -563,15 +572,15 @@ def misses_page(user, role, tab, catf="all"):
             bp_ = {}
             for m in lst: bp_.setdefault(m["place"] or "Other", []).append(m)
             out.append(f'<details class="card plat nd-plat" id="pl-backlog"><summary class="sec-head"><span class="ck-caret"></span><span class="cv-ico">{ICON["broom"]}</span><h2>Old backlog</h2>'
-                       f'<span class="pill">{len(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="caret"></span></summary>'
-                       + "".join(f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(pl_)}</span><span class="mini">{len(ms)}</span>'
-                                 f'<span class="caret"></span></summary><div class="rows">' + items_html(ms, dupcards) + '</div></details>'
+                       f'<span class="pill">{nd_tasks(lst)}</span><span class="hint">listed once for cleanup, not counted</span><span class="caret"></span></summary>'
+                       + "".join(f'<details class="plc"><summary class="plc-head"><span class="plc-name">{E(pl_)}</span><span class="mini">{nd_tasks(ms)}</span>'
+                                 f'<span class="caret"></span></summary><div class="rows">' + items_html(ms, dupcards, by_task=True) + '</div></details>'
                                  for pl_, ms in sorted(bp_.items(), key=lambda x: -len(x[1])))
                        + '</details>')
     out.append('<p class="mut small" style="margin-top:18px">Items close by themselves when the reply is sent, the card is done or moved. '
                'Plain rules only: the AI checks are off until approved.</p>')
     out.append("<script>\nfunction tog(o){document.querySelectorAll('details.plat,details.cat,details.plc').forEach(d=>d.open=o)}\nfunction ndo(id){const d=document.getElementById(id);if(d)d.open=true}\nfunction flt(q){q=q.trim().toLowerCase();\n document.querySelectorAll('.rows > .row').forEach(r=>{r.style.display=(!q||r.textContent.toLowerCase().includes(q))?'':'none'});\n document.querySelectorAll('.grpbox').forEach(g=>{const hit=!q||g.textContent.toLowerCase().includes(q); g.style.display=hit?'':'none'; g.querySelectorAll('.row').forEach(r=>r.style.display='');});\n document.querySelectorAll('details.plc,details.cat,details.plat').forEach(d=>{\n  const vis=[...d.querySelectorAll('.rows > .row, .rows > .grpbox')].some(r=>r.style.display!=='none');\n  if(q){d.style.display=vis?'':'none'; if(vis) d.open=true}else{d.style.display=''}});}\n</script>")
-    return page("Not done", "".join(out), user, "notdone", {"not_done": len(allmain)})
+    return page("Not done", "".join(out), user, "notdone", {"not_done": nd_tasks(allmain)})
 
 RES = {"done": ("ok", "Done"), "ok": ("ok", "Fine"), "not_done": ("late", "Not done"), "review": ("warn", "Review"),
        "at_risk": ("warn", "At risk"), "skipped": ("grey", "Skipped")}
@@ -584,7 +593,7 @@ def not_done_rows(d=None):
     return [m for no in nos for m in d.counted(no) if m["platform"] in PLAT]
 
 def not_done_count():
-    try: return len(not_done_rows())
+    try: return nd_tasks(not_done_rows())
     except Exception: return None
 
 def v1_data():
@@ -729,7 +738,7 @@ def v1_page(user, c):
         total = sum(len(d.counted(no)) for no in live if no != 23)
         nd_all = len(not_done_rows(d))
         rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 32)
-        cleanup = sum(1 for m in d.rows if m.get("kind") == "cleanup")
+        cleanup = nd_tasks([m for m in d.rows if m.get("kind") == "cleanup"])
         def trow(no, what, area, whose, v1row=True):
             n = len(d.counted(no))
             ch = d.checked.get(no, (0, "not run yet"))[1]
@@ -768,8 +777,8 @@ def v1_page(user, c):
                 + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
                 + stat(rules_n + bp_n, "Rule and blueprint misses", "the extra and blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
-                f'<div class="ck-info">{ICON["alert"]}<div><b>Not done: {nd_all}</b> is the one number on the home page, in the menu and in the daily report. '
-                f'It is different from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
+                f'<div class="ck-info">{ICON["alert"]}<div><b>Not done: {nd_tasks(not_done_rows(d))} tasks</b> is the one number on the home page, in the menu, in the daily report and on Todoist. This page counts misses, check by check: those tasks have {nd_all} misses in them. '
+                f'That is different from Misses counted today only because it adds the extra and blueprint misses on the five platforms '
                 f'({nd_all - total:+d}); team and monitor items are listed here only.</div></div>'
                 '<div class="ck-tiles">' + "".join(
                     f'<a class="ck-tile" href="#{gid}" onclick="cko(\'{gid}\')"><span class="ck-tile-t">{E(t)}</span>'
@@ -1219,11 +1228,10 @@ def team_data():
         item = (r["content"] or "", proj.get(r["project_id"], ""), due, r["id"])
         p["projects"][item[1]] = p["projects"].get(item[1], 0) + 1
         (p["overdue"] if due and due < today else p["today"] if due == today else p["later"] if due else p["nodate"]).append(item)
-    misses = {}
-    for o, n in con.execute("SELECT owner, count(*) FROM v1_misses WHERE closed_at IS NULL AND COALESCE(kind,'miss')='miss' AND dup_of IS NULL "
-                            "AND check_no!=23 GROUP BY owner"):
-        misses[o] = n
     con.close()
+    by_ = {}                    # tasks not done per person, the same people and numbers as the board grouped by person
+    for m in set_persons(not_done_rows()): by_.setdefault(m["person"], []).append(m)
+    misses = {("Insight Fusion Analytics (shared login)" if o == "Shared login" else o): nd_tasks(ms) for o, ms in by_.items()}
     for p in people.values():
         for k in ("overdue", "today", "later"): p[k].sort(key=lambda x: x[2])
     return today, people, misses
@@ -1234,7 +1242,7 @@ def team_text(only=None):
     for who, p in sorted(people.items(), key=lambda kv: (-len(kv[1]["overdue"]), kv[0])):
         if only and only.lower() not in who.lower(): continue
         out.append(f"{who}: {len(p['overdue'])} overdue, {len(p['today'])} due today, {len(p['later']) + len(p['nodate'])} later or no date. "
-                   f"Misses open on the dashboard: {misses.get(who, 0)}")
+                   f"Tasks not done on the dashboard: {misses.get(who, 0)}")
         for lab, k in (("Overdue", "overdue"), ("Due today", "today")):
             for t, pr, due, _ in p[k][:25]:
                 out.append(f"  {lab}: {t} ({pr}{', due ' + due if k == 'overdue' else ''})")
@@ -1256,7 +1264,7 @@ def team_page(user):
         try: return datetime.strptime(due, "%Y-%m-%d").strftime("%d %b")
         except Exception: return "No date"
     tot = lambda k: sum(len(p[k]) for p in people.values())
-    tmis = sum(misses.get(w, 0) for w in people)
+    tmis = not_done_count()
     mx = max([len(p["overdue"]) + len(p["today"]) + len(p["later"]) + len(p["nodate"]) for p in people.values()] or [1])
     body = [f'<div class="head"><div><h1>Team today</h1><p>Each person\'s open Todoist cards, by who they are assigned to: overdue first, then due today '
             f'(the two views agreed on 22 Dec). Cards in a Completed column are left out. {E(datetime.strptime(today, "%Y-%m-%d").strftime("%d %b %Y"))}.</p></div>'
@@ -1264,12 +1272,12 @@ def team_page(user):
     body.append('<div class="grid g4">' + stat(len(people), "People with open cards", "from Todoist assignees")
                 + stat(tot("overdue"), "Overdue cards", "highest priority", "late" if tot("overdue") else "ok")
                 + stat(tot("today"), "Due today", "next priority")
-                + stat(tmis, "Misses open", "on the Not done page, by whose miss", href="/") + '</div>')
+                + stat(tmis, "Tasks not done", "everyone, as on the Not done page", href="/") + '</div>')
     # workload overview
     body.append(f'<div class="card tm-card"><div class="sec-head">{ICON["list"]}<h2>Workload</h2><span class="pill">{len(people)} people</span>'
                 '<span class="tm-legend"><i class="l"></i>Overdue<i class="t"></i>Due today<i class="g"></i>Later or no date</span></div>'
                 '<div class="tbl-wrap"><table class="tm-tbl"><thead><tr><th>Person</th><th style="width:30%">Open cards</th><th class="r">Overdue</th>'
-                '<th class="r">Due today</th><th class="r">Later</th><th class="r">Misses open</th><th class="hide-sm">Most cards in</th><th></th></tr></thead><tbody>')
+                '<th class="r">Due today</th><th class="r">Later</th><th class="r">Not done</th><th class="hide-sm">Most cards in</th><th></th></tr></thead><tbody>')
     for i, (who, p) in enumerate(order):
         o, t_, l_ = len(p["overdue"]), len(p["today"]), len(p["later"]) + len(p["nodate"])
         allc = o + t_ + l_
@@ -1296,7 +1304,7 @@ def team_page(user):
         projs = "".join(f'<span class="cv-tag">{E(k or "No project")} <b>{v}</b></span>' for k, v in sorted(p["projects"].items(), key=lambda x: -x[1])[:10])
         later = p["later"] + p["nodate"]
         body.append(f'<details class="card tm-person" id="p{i}"><summary class="tm-head"><span class="tm-av big">{E(initials(who))}</span>'
-                    f'<div class="tm-head-name"><b>{E(who)}</b><span class="mut small">{o + t_ + l_} open cards · {misses.get(who, 0)} misses open</span></div>'
+                    f'<div class="tm-head-name"><b>{E(who)}</b><span class="mut small">{o + t_ + l_} open cards · {misses.get(who, 0)} not done on the dashboard</span></div>'
                     f'<span class="tm-pills"><span class="chip late">{o} overdue</span><span class="chip warn">{t_} due today</span><span class="chip grey">{l_} later</span></span>'
                     f'<span class="caret"></span></summary><div class="tm-body">'
                     f'<div class="tm-projs"><span class="mut small">Working on</span>{projs or "<span class=mut>nothing assigned</span>"}'
@@ -1316,8 +1324,8 @@ def v1_report():
     for h in d.health:
         out.append(f"SYSTEM FAULT (not a person's miss): {h['label']} feed silent for {h['ago']}")
     if d.health: out.append("")
-    total = len(not_done_rows(d))
-    out.append(f"Not done today: {total} (every counted miss, same number as the dashboard)"); out.append("")
+    nd_ = not_done_rows(d)
+    out.append(f"Not done today: {nd_tasks(nd_)} tasks with {len(nd_)} misses (same number as the dashboard and Todoist)"); out.append("")
     for no, (area, what, whose) in v1.CHECKS.items():
         items = d.counted(no)
         out.append(f"{v1.LABEL(no)}. {clean(what)} [{area}]: {len(items)}")
@@ -1331,7 +1339,7 @@ def v1_report():
         out.append(f"{v1.LABEL(no)}. {what} [{area}]: {len(items)}")
         for m in items[:15]:
             out.append(f"   - {m['place']}: {m['title']} (whose miss: {m['owner']})")
-    cl = sum(1 for m in d.rows if m.get("kind") == "cleanup")
+    cl = nd_tasks([m for m in d.rows if m.get("kind") == "cleanup"])
     if cl: out += ["", f"Cleanup list (not counted, rule 55): {cl} old cards. https://monitoring.insightfusionanalytics.com/v1?c=cleanup"]
     out += ["", "Dashboard: https://monitoring.insightfusionanalytics.com/v1"]
     return "\n".join(out)

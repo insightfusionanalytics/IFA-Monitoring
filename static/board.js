@@ -9,7 +9,7 @@
   var ageOf = function (h) { return h >= 168 ? AGES[0] : h >= 72 ? AGES[1] : h >= 24 ? AGES[2] : AGES[3]; };
   var by = 'cat', order = [], cur = null, closing = null, trail = {}, last = null;
   try { by = localStorage.getItem('bdBy') || 'cat'; } catch (e) {}
-  if (['cat', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cat';
+  if (['cat', 'cp', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cat';
 
   var K = {};
   D.cards.forEach(function (c) {
@@ -20,7 +20,11 @@
     c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e; })).join(' ').toLowerCase();
   });
 
-  function colsOf(c) { return c.old ? [OLD] : by === 'cat' ? [c.cat] : by === 'who' ? c.who : by === 'plat' ? [D.plat[c.p]] : [ageOf(c.h)]; }
+  var SHORT = { 'Project Management': 'PM', 'Management Tasks': 'Management', 'Product Development': 'Product', 'Finance & Legal': 'Finance' };
+  function sc(c) { return SHORT[c] || c || 'Unsorted'; }
+  function cp(c) { return sc(c.cat) + ' \u00b7 ' + D.plat[c.p]; }           /* the same column names as on Todoist */
+  function isOld(n) { return n.indexOf(OLD) === 0; }
+  function colsOf(c) { return c.old ? [by === 'cp' ? OLD + ' \u00b7 ' + cp(c) : OLD] : by === 'cp' ? [cp(c)] : by === 'cat' ? [c.cat] : by === 'who' ? c.who : by === 'plat' ? [D.plat[c.p]] : [ageOf(c.h)]; }
   function countIn(c, col) { return by === 'who' && !c.old ? c.m.filter(function (m) { return m.p === col; }).length : c.m.length; }
   function when(c) { return c.h < 24 ? 'today' : c.h < 48 ? '1 day' : c.age; }
 
@@ -28,7 +32,7 @@
   var ord = {}; try { ord = JSON.parse(localStorage.getItem('bdOrd') || '{}') || {}; } catch (e) {}
   function oid(col) { return by + '|' + col; }
   function sortCol(list, col) {
-    var o = ord[oid(col)]; list.sort(function (a, b) { return b.h - a.h; });
+    var o = ord[oid(col)]; list.sort(function (a, b) { return b.h - a.h || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.k < b.k ? -1 : 1); });
     if (!o) return list;
     return list.filter(function (c) { return o.indexOf(c.k) < 0; }).concat(list.filter(function (c) { return o.indexOf(c.k) >= 0; }).sort(function (a, b) { return o.indexOf(a.k) - o.indexOf(b.k); }));
   }
@@ -61,22 +65,24 @@
     var s = q.value.trim().toLowerCase(), cols = {}, names;
     var hit = D.cards.filter(function (c) { return (!s || c.txt.indexOf(s) >= 0) && (!fc.value || c.cat === fc.value) && (!fp.value || c.p === fp.value); });
     hit.forEach(function (c) { colsOf(c).forEach(function (n) { (cols[n] = cols[n] || { n: 0, c: [] }).c.push(c); cols[n].n += countIn(c, n); }); });
-    names = Object.keys(cols).filter(function (n) { return n !== OLD; });
-    var fixed = by === 'cat' ? D.cats : by === 'plat' ? Object.keys(D.plat).map(function (p) { return D.plat[p]; }) : by === 'age' ? AGES : null;
-    names.sort(fixed ? function (a, b) { return fixed.indexOf(a) - fixed.indexOf(b); } : function (a, b) { return cols[b].n - cols[a].n || (a < b ? -1 : 1); });
-    if (cols[OLD]) names.push(OLD);
+    names = Object.keys(cols).filter(function (n) { return !isOld(n); });
+    var plats = Object.keys(D.plat).map(function (p) { return D.plat[p]; });
+    var both = [].concat.apply([], D.cats.map(function (c) { return plats.map(function (p) { return sc(c) + ' \u00b7 ' + p; }); }));
+    var fixed = by === 'cp' ? both : by === 'cat' ? D.cats : by === 'plat' ? Object.keys(D.plat).map(function (p) { return D.plat[p]; }) : by === 'age' ? AGES : null;
+    names.sort(fixed ? function (a, b) { return fixed.indexOf(a) - fixed.indexOf(b); } : function (a, b) { return cols[b].c.length - cols[a].c.length || cols[b].n - cols[a].n || (a < b ? -1 : 1); });
+    names = names.concat(Object.keys(cols).filter(isOld).sort(function (a, b) { return both.indexOf(a.slice(OLD.length + 3)) - both.indexOf(b.slice(OLD.length + 3)); }));
     order = [];
     board.innerHTML = names.map(function (n) {
       var list = sortCol(cols[n].c, n);
       list.forEach(function (c) { if (order.indexOf(c.k) < 0) order.push(c.k); });
-      return '<section data-col="' + esc(n) + '" class="kcol' + (n === OLD ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b title="' + list.length + (list.length === 1 ? ' card, ' : ' cards, ') + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '">' + cols[n].n + '</b>' +
-        (n === OLD ? '<small>not counted</small>' : '') + (ord[oid(n)] ? '<button type="button" class="k-reset" title="Put this column back to oldest first">Reset order</button>' : '') + (n === 'Unsorted' && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
+      return '<section data-col="' + esc(n) + '" class="kcol' + (isOld(n) ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b>' + list.length + '</b>' + (isOld(n) ? '' : '<small class="k-mi">' + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '</small>') +
+        (isOld(n) ? '<small>not counted</small>' : '') + (ord[oid(n)] ? '<button type="button" class="k-reset" title="Put this column back to oldest first">Reset order</button>' : '') + (n.indexOf('Unsorted') === 0 && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
     }).join('') || '<div class="bd-empty">Nothing matches. Clear the search or the filters to see every card.</div>';
     cancelAnimationFrame(glide); board.scrollLeft = 0;
-    var zero = fixed && by !== 'age' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
+    var zero = fixed && by !== 'age' && by !== 'cp' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
     if (zero.length && names.length) board.insertAdjacentHTML('beforeend', '<div class="bd-zero" id="bnone"><b>Nothing not done in</b>' + zero.map(function (n) { return '<span>' + esc(n) + '</span>'; }).join('') + '</div>');
     var nf = (fc.value ? 1 : 0) + (fp.value ? 1 : 0);
-    $('bdlab').textContent = 'Group: ' + { cat: 'Category', who: 'Person', plat: 'Platform', age: 'Age' }[by] + (nf ? ' · ' + (fc.value && fp.value ? fc.value + ', ' + D.plat[fp.value] : fc.value || D.plat[fp.value]) : '');
+    $('bdlab').textContent = 'Group: ' + { cat: 'Category', cp: 'Category and platform', who: 'Person', plat: 'Platform', age: 'Age' }[by] + (nf ? ' · ' + (fc.value && fp.value ? fc.value + ', ' + D.plat[fp.value] : fc.value || D.plat[fp.value]) : '');
     $('bdisp').classList.toggle('on', !!nf);
     document.querySelectorAll('[data-by]').forEach(function (b) { var on = b.dataset.by === by; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
   }

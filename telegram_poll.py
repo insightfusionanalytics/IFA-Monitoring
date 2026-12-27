@@ -1,6 +1,6 @@
 """Saves new messages from the IFA Telegram groups that @ifa_monitoring_bot is in.
 Run every few minutes: Telegram keeps undelivered bot updates for 24 hours only."""
-import json, os, urllib.request, urllib.parse
+import json, os, urllib.error, urllib.request, urllib.parse
 from datetime import datetime, timezone
 from common import db, run, mask, upsert_place
 
@@ -14,6 +14,20 @@ def call(method, **params):
     if not d.get("ok"):
         raise RuntimeError(d.get("description", "telegram error"))
     return d["result"]
+
+def can_see(con):
+    """27 Dec: proof that the bot can read the groups, so quiet groups are not taken for a broken feed.
+    Privacy mode must be off and the bot must still be in every group. Messages of other bots never reach a bot (Telegram's rule)."""
+    me = call("getMe")
+    if not me.get("can_read_all_group_messages"): return "privacy mode is on, the bot only sees commands"
+    out = []
+    for cid, title in con.execute("SELECT chat_id, title FROM tg_chats WHERE COALESCE(bot_status,'') NOT IN ('left','kicked')").fetchall():
+        try: ok = call("getChatMember", chat_id=cid, user_id=me["id"])["status"] in ("member", "administrator", "creator")
+        except urllib.error.HTTPError as e:
+            if e.code not in (400, 403): raise
+            ok = False
+        if not ok: out.append(title or str(cid))
+    return "the bot is not in: " + ", ".join(out) if out else "ok"
 
 def name(u):
     return " ".join(x for x in (u.get("first_name"), u.get("last_name")) if x) or u.get("username") or str(u.get("id"))
@@ -57,6 +71,11 @@ def main():
                 total += 1
             con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('tg_offset',?)", (str(offset),))
             con.commit()
+        last = con.execute("SELECT v FROM state WHERE k='tg_see_at'").fetchone()
+        now = datetime.now(timezone.utc)
+        if not last or (now - datetime.fromisoformat(last[0])).total_seconds() > 1500:       # every 25 min is enough
+            con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('tg_see',?)", (can_see(con),))
+            con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('tg_see_at',?)", (now.isoformat(),))
         for c in con.execute("SELECT t.chat_id, t.title, t.bot_status, (SELECT max(time) FROM tg_messages m WHERE m.chat_id=t.chat_id) "
                              "FROM tg_chats t").fetchall():
             title = c[1] or str(c[0])
