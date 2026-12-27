@@ -147,7 +147,7 @@ def build(c, now=None):
              f"**Category:** {c['cat']}  ·  **Platform:** {PLAT.get(c['p'], c['p'])}",
              f"[Open this card on the dashboard]({dash})" + (f"  ·  [Open the source]({c['link']})" if c["link"] else ""), ""]
     for m in ms:
-        lines.append(f"- **{'[' + m['c'] + '](' + m['ru'] + ')' if m['ru'] else m['c']}** · {esc(short(m['t'], 150))}")
+        lines.append(f"- **{'[' + m['id2'] + '](' + m['ru'] + ')' if m['ru'] else m['id2']}** · {esc(short(m['t'], 150))}")
         lines.append(f"  whose miss: {esc(m['o'] or m['p'])} · since {m['at']}")
         if m["d"]: lines.append(f"  {esc(short(m['d'], 200))}")
         if m["w"]: lines.append(f"  why this owner: {esc(short(m['w'], 220))}")
@@ -174,7 +174,7 @@ def plan(cards=None):
 
 def signature(cards):
     """What must be the same on both sides, in one short code: every card, its column, its people and its misses."""
-    return hashlib.md5(json.dumps(sorted([c["k"], column(c), sorted({m["p"] for m in c["m"]}), sorted([m["id"], m["c"], m["t"]] for m in c["m"])] for c in cards)).encode()).hexdigest()
+    return hashlib.md5(json.dumps(sorted([c["k"], column(c), sorted({m["p"] for m in c["m"]}), sorted([m["id"], m["id2"], m["t"]] for m in c["m"])] for c in cards)).encode()).hexdigest()
 
 
 def main(dry=False):

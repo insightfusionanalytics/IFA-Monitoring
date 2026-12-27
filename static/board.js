@@ -18,7 +18,7 @@
     c.h = Math.max.apply(null, c.m.map(function (m) { return m.h; }));
     c.s = Math.min.apply(null, c.m.map(function (m) { return m.s; }));
     c.age = c.m.filter(function (m) { return m.h === c.h; })[0].age; c.moved = c.m.filter(function (m) { return m.mv; }).length;
-    c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e + ' ' + m.n + ' ' + m.rule; })).join(' ').toLowerCase();
+    c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e + ' ' + m.n + ' ' + m.id2 + ' ' + m.rule; })).join(' ').toLowerCase();
   });
 
   var SHORT = { 'Project Management': 'PM', 'Management Tasks': 'Management', 'Product Development': 'Product', 'Finance & Legal': 'Finance' };
@@ -102,7 +102,8 @@
     var src = { todoist: 'Todoist', upwork: 'Upwork', crm: 'Todoist' }[c.p] || D.plat[c.p];
     $('cd-where').textContent = uniq([c.cat, D.plat[c.p], c.p === 'todoist' ? c.pn : '']).join(' / ');
     var i = order.indexOf(c.k); $('cd-pos').textContent = i < 0 ? '' : (i + 1) + ' of ' + order.length;
-    var side = [['Whose miss', esc(c.who.join(', '))], ['Open for', esc(when(c) === 'today' ? 'Since today' : when(c))], ['Category', esc(c.cat)], ['Platform', esc(D.plat[c.p])],
+    var nums = uniq(c.m.map(function (m) { return m.num; }));
+    var side = [['Number', esc(nums.join(', '))], ['Whose miss', esc(c.who.join(', '))], ['Open for', esc(when(c) === 'today' ? 'Since today' : when(c))], ['Category', esc(c.cat)], ['Platform', esc(D.plat[c.p])],
       [c.p === 'todoist' ? 'Project' : c.p === 'crm' ? 'Client' : c.p === 'upwork' ? 'Room' : 'Chat', '<a href="' + esc(grp) + '">' + esc(c.pn) + '</a>'], ['Label', esc(c.lab)],
       ['Column', esc(c.col)], ['Assigned to', c.tid ? esc(c.asg || 'Nobody') : ''], ['Due date', c.tid ? (c.due ? esc(day(c.due)) + (c.rec ? ' (repeats)' : '') : 'No date') : ''],
       ['What closes it', c.old ? 'It leaves this list once the card is done or gets a new date.' : 'It closes by itself, within 30 minutes of the work being done.']];
@@ -110,7 +111,7 @@
       (c.moved > 1 ? '<span class="flag f-red">Date moved ' + c.moved + ' times</span>' : '') + (c.dup ? '<span class="flag f-red">Duplicate card on this board</span>' : '') +
       c.checks.map(function (t) { return ruleTag(t, c.ru[t]); }).join('') + '</div>' + (c.dup ? '<p class="mut small cd-dup">' + esc(c.dup) + '.</p>' : '') +
       '<section><h3>What was missed</h3>' + c.m.map(function (m) {
-        return '<div class="cd-miss"><div class="cd-mt">' + ruleTag(m.c, m.ru) + '<span class="mut small">Since ' + esc(m.at) + ' (' + esc(m.age) + ')</span></div><b class="cd-mn">' + esc(m.t) + '</b>' +
+        return '<div class="cd-miss"><div class="cd-mt">' + ruleTag(m.id2, m.ru) + '<span class="mut small">Since ' + esc(m.at) + ' (' + esc(m.age) + ')</span></div><b class="cd-mn">' + esc(m.t) + '</b>' +
           (m.d ? '<p>' + esc(m.d) + '</p>' : '') + (m.e ? '<div class="quote">' + esc(m.e) + '</div>' : '') + (m.rule ? '<div class="cd-rule"><b>Rule ' + esc(m.c) + '</b> ' + esc(m.rule) + (m.rl ? '<span class="mut"> · time limit: ' + esc(m.rl.replace(' (version 1)', '')) + '</span>' : '') +
             (m.rw ? '<div class="mut">' + esc(m.rw) + (m.n ? ' · ' + esc(m.n) + ' in the V1 sheet' : '') + '</div>' : '') + (m.rn ? '<div class="mut">' + esc(m.rn) + '</div>' : '') + (m.ru ? '<a target="_blank" rel="noopener" href="' + esc(m.ru) + '">Open the rule in Todoist</a>' : '') + '</div>' : '') +
           '<p class="small">Whose miss: <b' + (m.o === D.none ? ' class="warn"' : '') + '>' + esc(m.o) + '</b>' + (m.w ? '<span class="mut">. ' + esc(m.w) + '</span>' : '') + '</p>' +

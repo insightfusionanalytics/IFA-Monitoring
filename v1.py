@@ -950,16 +950,19 @@ def main():
         for x in out:
             if x["check_no"] == 23 or x["kind"] not in ("miss", "cleanup") or x["id"] in have: continue
             tid = re.search(r"/task/([A-Za-z0-9]+)", x.get("link") or "")
-            tid = tid.group(1) if tid else None
+            tid = tid.group(1) if tid else x.get("item")
             res = "not done" if x["kind"] == "miss" else "old"
             row = next((p for p in PLOG if p[3] == x["check_no"] and not p[7] and p[4] == res and
                         ((tid and p[6] == tid) or (not tid and (p[2] == x["place"] or p[1] == x["place"])))), None)
             if row: row[7] = x["id"]
             else: PLOG.append([x["platform"], x["place"] or "", x["place"] or "", x["check_no"], res, f"{x['title']}. {x['detail'] or ''}", tid, x["id"]])
             have.add(x["id"])
+        import numbering
+        numbering.number_all(con, PLOG, out)       # 27 Dec: W003, T0123 ... and one ID for every check on them
         con.execute("DELETE FROM v1_place_log")
-        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,miss_id,at) VALUES(?,?,?,?,?,?,?,?,?)",
+        con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,miss_id,num,nth,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         [tuple(p) + (n,) for p in PLOG])
+        con.executemany("UPDATE v1_misses SET num=?, nth=? WHERE id=?", [(x["num"], x["nth"], x["id"]) for x in out])
         con.execute("DELETE FROM v1_checked")
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))

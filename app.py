@@ -285,7 +285,7 @@ def v1_item(m, show_open=True, cls="row"):
             f'<div><div class="who"><span>{E(m["title"])}</span>{dup}</div>'
             f'<div class="line2"><a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a> · whose miss: <b>{E(m["owner"] or "")}</b></div>'
             f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
-            f'<div class="side-r">{rid_chip(m)}'
+            f'<div class="side-r">{rid_chip(m, full=True)}'
             f'<span class="chip grey">{E(age_text(since))}</span>{lnk}{why_btn(m)}</div></div>')
 
 FLAG = {24: "f-red", 31: "f-orange", 26: "f-blue", 32: "f-purple", 25: "f-pink", 901: "f-teal", 1400: "f-amber", 1395: "f-red", 1402: "f-blue"}
@@ -414,8 +414,14 @@ def rid(m):
         cat = _catof[1](m)
     return blueprint.rule(m["check_no"], cat)
 
-def rid_chip(m, cls="chip cno"):
+def cid(m):
+    """The unique ID of this one check: the number of the group, client or task, then the rule (numbering.py)."""
+    import numbering
+    return numbering.check_id(m.get("num"), rid(m)["id"], m.get("nth") or 1)
+
+def rid_chip(m, cls="chip cno", full=False):
     r = rid(m); tip = " · ".join(x for x in (r["text"], r["check"], r["note"]) if x)
+    if full: r = {**r, "id": cid(m)}
     return (f'<a class="{cls} rl" href="{E(r["url"])}" target="_blank" rel="noopener" title="{E(tip)}. Open the rule in Todoist">{E(r["id"])}</a>' if r["url"] else f'<span class="{cls}" title="{E(tip)}">{E(r["id"])}</span>')
 
 def rule_line(m):
@@ -454,8 +460,8 @@ def board_cards(ms, dupcards, old=False):
         for m in g:
             s_ = coverage._t(m["since"]); n = m["check_no"]; title = tidy(m["title"])
             if tidy(name): title = title.replace(": " + tidy(name), "", 1)
-            rows.append({"id": m["id"], "c": (R := rid(m))["id"], "n": R["check"], "ru": R["url"], "rw": R["where"], "rn": R["note"], "rl": R["limit"],
-                         "rule": R["text"] or tidy((ALL.get(n) or ("", ""))[1]), "t": title, "s": int(s_.timestamp()) if s_ else 0,
+            rows.append({"id": m["id"], "c": (R := rid(m))["id"], "id2": cid(m), "n": R["check"], "ru": R["url"], "rw": R["where"], "rn": R["note"], "rl": R["limit"],
+                         "rule": R["text"] or tidy((ALL.get(n) or ("", ""))[1]), "t": title, "num": m.get("num") or "", "s": int(s_.timestamp()) if s_ else 0,
                          "d": tidy(m["detail"]), "e": tidy(m["evidence"]), "o": m["owner"] or "", "p": m["person"], "w": tidy(m.get("owner_why")),
                          "at": s_.astimezone(IST).strftime("%d %b, %H:%M IST").lstrip("0") if s_ else "", "age": age_text(s_), "h": int((now - s_).total_seconds() // 3600) if s_ else 0,
                          "l": m.get("link") or "", "mv": n == 24})
@@ -883,6 +889,7 @@ def labels_card(labels, counts, back):
             f'<div class="sr-labs">{rows or "<div class=empty>No labels yet.</div>"}</div>{add}</div>')
 
 def sort_page(user, role, tab):
+    numb = all_numbers()
     con = db()
     rows = [dict(r) for r in con.execute("SELECT platform, key, name, category, label, cat_by, cat_reason, last_activity, project "
                                          "FROM places ORDER BY name")]
@@ -921,7 +928,7 @@ def sort_page(user, role, tab):
         out.append('<div class="sr-wait"><table class="cv-tbl"><thead><tr><th>Place</th><th>' + ("Category and label" if admin else "") + '</th></tr></thead><tbody>')
         for r in todo:
             msg = last.get(r["key"], "") or "No messages since 1 Dec"
-            out.append(f'<tr><td><div class="sr-pl">{plat(r["platform"])}</div><a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a><div class="cv-sub" title="{E(msg)}">{E(msg)}</div></td>'
+            out.append(f'<tr><td><div class="sr-pl">{plat(r["platform"])}</div>{numb_tag(numb.get((r["platform"], r["key"])))}<a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a><div class="cv-sub" title="{E(msg)}">{E(msg)}</div></td>'
                        f'<td class="r">{form(r) if admin else ""}</td></tr>')
         out.append('</tbody></table></div>')
     else:
@@ -951,7 +958,7 @@ def sort_page(user, role, tab):
         for r in inc:
             k += 1
             edit = (f'<td class="r"><button type="button" class="btn sm ghost" onclick="cve({k})">Change</button></td>' if admin else "")
-            out.append(f'<tr class="cv-row" data-i="{k}" data-c="{E(c)}" data-g="{i}"{" hidden" if shut else ""}><td><a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a>'
+            out.append(f'<tr class="cv-row" data-i="{k}" data-c="{E(c)}" data-g="{i}"{" hidden" if shut else ""}><td>{numb_tag(numb.get((r["platform"], r["key"])))}<a class="cv-name plink" href="{gl(r)}">{E(r["name"])}</a>'
                        + (f'<div class="cv-sub">{E(r["project"])}</div>' if r.get("project") else "") + '</td>'
                        f'<td>{label_chip(r["label"], labels) if r.get("label") else "<span class=mut>–</span>"}</td>'
                        f'<td class="small mut"><div class="cv-sub" style="max-width:420px" title="{E(src(r))}">{E(src(r))}</div></td>{edit}</tr>')
@@ -974,17 +981,17 @@ def board_page(user, pl):
     """One Todoist project: every card and every check made on it, with the result."""
     import v1
     con = db()
-    logs = con.execute("SELECT item, check_no, result, detail FROM v1_place_log WHERE platform='todoist' AND key=? ORDER BY item, check_no",
+    logs = con.execute("SELECT item, check_no, result, detail, num, nth FROM v1_place_log WHERE platform='todoist' AND key=? ORDER BY item, check_no, nth",
                        (pl["key"],)).fetchall()
     when = (con.execute("SELECT at FROM runs WHERE source='v1'").fetchone() or [""])[0]
     con.close()
     ALL = {**v1.CHECKS, **v1.BP_CHECKS, 0: ("Todoist", "Card moved to the Completed column", "")}
     cards = {}
-    for item, no, res, det in logs:
+    for item, no, res, det, num, nth in logs:
         title, _, why = (det or "").partition("|")
-        cards.setdefault(item, {"title": title, "checks": []})["checks"].append((no, res, why))
-    state = lambda cs: ("done" if any(n == 0 for n, _, _ in cs) else "late" if any(r == "not done" for _, r, _ in cs) else
-                        "old" if any(r == "old" for _, r, _ in cs) else "ok")
+        cards.setdefault(item, {"title": title, "num": num, "checks": []})["checks"].append((no, res, why, {"check_no": no, "num": num, "nth": nth, "category": pl["category"] or "Unsorted"}))
+    state = lambda cs: ("done" if any(n == 0 for n, *_ in cs) else "late" if any(r == "not done" for _, r, *_ in cs) else
+                        "old" if any(r == "old" for _, r, *_ in cs) else "ok")
     order = {"late": 0, "old": 1, "ok": 2, "done": 3}
     lst = sorted(cards.items(), key=lambda kv: (order[state(kv[1]["checks"])], kv[1]["title"].lower()))
     cnt = {s: sum(1 for _, cd in lst if state(cd["checks"]) == s) for s in order}
@@ -993,12 +1000,12 @@ def board_page(user, pl):
     rows = []
     for item, cd in lst:
         s = state(cd["checks"])
-        chips = "".join(f'<span class="chip {RES.get(r, ("grey", r))[0]}" title="{E(why)}">{E(v1.LABEL(n) if n else "Completed")}</span>' for n, r, why in cd["checks"])
-        det = "".join(f'<tr><td><span class="chip cno">{E(v1.LABEL(n) if n else "-")}</span></td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
+        chips = "".join(f'<span class="chip {RES.get(r, ("grey", r))[0]}" title="{E(why)}">{E(rid(k_)["id"] if n else "Completed")}</span>' for n, r, why, k_ in cd["checks"])
+        det = "".join(f'<tr><td>{rid_chip(k_, full=True) if n else "-"}</td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
                       f'<td><span class="chip {RES.get(r, ("grey", r))[0]}">{E(RES.get(r, ("", r))[1])}</span></td><td class="mut small">{E(why)}</td></tr>'
-                      for n, r, why in cd["checks"])
+                      for n, r, why, k_ in cd["checks"])
         rows.append(f'<details class="plc card-row" data-s="{s}"><summary class="plc-head"><span class="chip {TAG[s][0]}">{TAG[s][1]}</span>'
-                    f'<span class="plc-name">{E(cd["title"])}</span><span class="muted-r">{chips}</span>'
+                    f'<span class="plc-name">{numb_tag(cd["num"])}{E(cd["title"])}</span><span class="muted-r">{chips}</span>'
                     f'<a class="iconlink" href="https://app.todoist.com/app/task/{E(item)}" target="_blank" rel="noopener" title="Open in Todoist">{ICON["ext"]}</a>'
                     f'<span class="caret"></span></summary><div class="tblwrap"><table class="dt"><thead><tr><th>Check</th><th>What</th><th>Result</th><th>Why</th></tr></thead>'
                     f'<tbody>{det}</tbody></table></div></details>')
@@ -1006,7 +1013,7 @@ def board_page(user, pl):
                    for k, l, n in [("all", "All cards", len(lst)), ("late", "Not done", cnt["late"]), ("old", "Old backlog", cnt["old"]),
                                    ("ok", "All checks passed", cnt["ok"]), ("done", "Completed", cnt["done"])])
     body = (f'<a class="crumb" href="/sort?tab=todoist">← Todoist projects</a><div class="head"><div><h1>{E(pl["name"])}</h1>'
-            f'<p>Todoist project · {E(pl["category"] or "Unsorted")} · every card and every check made on it. A card in the Completed column counts as done; '
+            f'<p>{numb_tag(all_numbers().get(("todoist", pl["key"])))}Todoist project · {E(pl["category"] or "Unsorted")} · every card and every check made on it. A card in the Completed column counts as done; '
             f'comments are read only for check 25 (a tagged person must answer). Checked {E(when[:16].replace("T", " "))} UTC.</p></div>'
             f'<div class="tools"><a class="btn ghost" href="https://app.todoist.com/app/project/{E(pl["key"])}" target="_blank" rel="noopener">{ICON["ext"]}Open in Todoist</a></div></div>'
             + '<div class="grid g4">' + stat(len(lst), "Cards checked", "open cards and cards in Completed")
@@ -1030,7 +1037,8 @@ def group_page(user, p, k, name):
     pl = dict(pl)
     if pl["platform"] == "todoist":
         con.close(); return board_page(user, pl)
-    logs = con.execute("SELECT check_no, result, detail FROM v1_place_log WHERE platform=? AND key=? ORDER BY check_no", (pl["platform"], pl["key"])).fetchall()
+    pnum = all_numbers().get((pl["platform"], pl["key"]), "")
+    logs = con.execute("SELECT check_no, result, detail, num, nth FROM v1_place_log WHERE (platform=? AND key=?) OR (num!='' AND num=?) ORDER BY check_no, nth", (pl["platform"], pl["key"], pnum)).fetchall()
     misses = [dict(r) for r in con.execute("SELECT * FROM v1_misses WHERE closed_at IS NULL AND place=? AND COALESCE(kind,'miss') IN ('miss','ai_preview')",
                                            (pl["name"],))]
     ai = con.execute("SELECT type, quote, quote_time, closed_at, close_reason FROM v1_ai_items WHERE chat_key=? ORDER BY quote_time DESC", (pl["key"],)).fetchall()
@@ -1039,14 +1047,14 @@ def group_page(user, p, k, name):
     nmsg = con.execute("SELECT count(*), max(time) FROM wa_messages WHERE chat_id=?", (pl["key"],)).fetchone()
     con.close()
     ALL = {**v1.CHECKS, **v1.BP_CHECKS}
-    rows = "".join(f'<tr><td><span class="chip cno">{E(v1.LABEL(n))}</span></td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
+    rows = "".join(f'<tr><td>{rid_chip({"check_no": n, "num": num, "nth": nth, "category": pl["category"] or "Unsorted"}, full=True)}</td><td>{E(ALL.get(n, ("", "?"))[1])}</td>'
                    f'<td><span class="chip {"ok" if res == "ok" else "late"}">{"Done" if res == "ok" else "Not done"}</span></td><td class="mut small">{E(det or "")}</td></tr>'
-                   for n, res, det in logs)
+                   for n, res, det, num, nth in logs)
     airows = "".join(f'<tr><td>{E(t_)}</td><td>{E(q)}</td><td class="mut small">{E((qt or "")[:16].replace("T", " "))}</td>'
                      f'<td><span class="chip {"ok" if cl else "warn"}">{"Has a card" if cl else "No card yet"}</span> <span class="mut small">{E(cr or "")}</span></td></tr>'
                      for t_, q, qt, cl, cr in ai)
     body = (f'<a class="crumb" href="/sort">← Categories</a><div class="head"><div><h1>{E(pl["name"])}</h1>'
-            f'<p>{E(PLAT.get(pl["platform"], pl["platform"]))} · {E(pl["category"] or "Unsorted")}{(" · " + E(pl["label"])) if pl.get("label") else ""} · '
+            f'<p>{numb_tag(pnum)}{E(PLAT.get(pl["platform"], pl["platform"]))} · {E(pl["category"] or "Unsorted")}{(" · " + E(pl["label"])) if pl.get("label") else ""} · '
             f'{E(pl.get("cat_reason") or "")} · {nmsg[0] or 0} messages since 1 Dec</p></div></div>'
             + '<div class="grid g3">' + stat(sum(1 for x in logs if x[1] == "ok"), "Checks done", "passed on the last run", "ok")
             + stat(sum(1 for x in logs if x[1] != "ok"), "Checks not done", "open misses for this chat", "late" if any(x[1] != "ok" for x in logs) else "")
@@ -1159,7 +1167,7 @@ def why_page(user, mid):
     place_link = f'<a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a>'
     body = [f'<a class="crumb" href="javascript:history.back()">← Back</a><div class="head"><div><h1>Why is this not done?</h1>'
             f'<p>The full trail for one item: where it came from, which check, what the system read, how it decided, and why this owner.</p></div></div>',
-            f'<div class="card wy-top"><div class="wy-top-in">{rid_chip(m)}'
+            f'<div class="card wy-top"><div class="wy-top-in">{rid_chip(m, full=True)}'
             f'<span class="chip {"late" if kind == "miss" and not m.get("dup_of") else "grey"}">{E(status)}</span></div>'
             f'<div class="wy-title">{E(m["title"])}</div><div class="mut">{E(PLAT.get(m["platform"], m["platform"]))} · {place_link} · whose miss: <b>{E(m["owner"] or "")}</b></div></div>']
     body.append('<div class="card wy-steps">')
@@ -1169,7 +1177,7 @@ def why_page(user, mid):
         ("Todoist card", (f'{E(card["content"])} · board {E(card["board"] or "")} · column {E(card["section"] or "none")} · assignee '
                           f'{E(card["assignee"] or "nobody")} · due {E((card["due_date"] or "none")[:10])} · added by {E(card["adder"] or "?")}') if card else "")])))
     body.append(step(2, "The check that found it", kv([
-        ("Rule in the blueprint", rule_line(m)), ("Check", E(lab)), ("What it looks for", E(clean(rule))), ("Area", E(area)), ("Whose miss, by the rule", E(whose_rule)),
+        ("Check ID", f"<b>{E(cid(m))}</b>"), ("Rule in the blueprint", rule_line(m)), ("Check", E(lab)), ("What it looks for", E(clean(rule))), ("Area", E(area)), ("Whose miss, by the rule", E(whose_rule)),
         ("What this check read on the last run", E(checked[1]) if checked else "not run yet"),
         ("Last run", f'{f(run_[0])}{"" if run_[1] else " (with a fault: " + E(str(run_[2])[:160]) + ")"}' if run_ else "")])))
     ev = (f'<div class="quote">{E(m["evidence"])}</div>' if m.get("evidence") else "")
@@ -1441,14 +1449,14 @@ def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
     miss_by = {m["id"]: dict(m) for m in con.execute("SELECT id, owner, owner_why FROM v1_misses WHERE closed_at IS NULL")}
     rows = []
     ALL = {**v1.CHECKS, **v1.BP_CHECKS}
-    for r in con.execute("SELECT platform, key, place, check_no, result, detail, item, miss_id FROM v1_place_log ORDER BY platform, place, check_no"):
+    for r in con.execute("SELECT platform, key, place, check_no, result, detail, item, miss_id, num, nth FROM v1_place_log ORDER BY platform, place, check_no"):
         place = r["place"] or ""
         cat_ = getcat({"platform": r["platform"], "place": place})
         item_title, why = (r["detail"] or "").split("|", 1) if r["item"] and "|" in (r["detail"] or "") else ("", r["detail"] or "")
         if r["item"] and not item_title: item_title = titles.get(r["item"], "")
         result = {"ok": "Done", "done": "Done (in Completed)", "not done": "Not done", "old": "Old backlog"}.get(r["result"], r["result"])
         m = miss_by.get(r["miss_id"]) if r["miss_id"] else None
-        rows.append({"platform": r["platform"], "plat_name": PLAT.get(r["platform"], r["platform"]), "category": cat_, "place": place,
+        rows.append({"num": r["num"] or "", "nth": r["nth"] or 1, "platform": r["platform"], "plat_name": PLAT.get(r["platform"], r["platform"]), "category": cat_, "place": place,
                      "item": item_title, "item_id": r["item"] or "", "check_no": r["check_no"],
                      "check": ("Check " if r["check_no"] < 100 else "") + v1.LABEL(r["check_no"]) if r["check_no"] else "Completed",
                      "rid": (R := blueprint.rule(r["check_no"], cat_))["id"] if r["check_no"] else "", "rurl": R["url"] if r["check_no"] else "", "rtext": R["text"] if r["check_no"] else "", "rnote": R["note"] if r["check_no"] else "",
@@ -1457,11 +1465,13 @@ def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
                      "owner": (m or {}).get("owner") or "", "owner_why": (m or {}).get("owner_why") or "", "miss_id": (m or {}).get("id") or "",
                      "link": f"https://app.todoist.com/app/task/{r['item']}" if r["item"] else ""})
     con.close()
+    import numbering
+    for x in rows: x["cid"] = numbering.check_id(x["num"], x["rid"], x["nth"]) if x["rid"] else x["num"]
     ql = q.lower()
     sel = [x for x in rows if (plat == "all" or x["platform"] == plat) and (no == "all" or str(x["check_no"]) == no)
            and (res == "all" or (res == "done" and x["raw"] in ("ok", "done")) or x["raw"] == res)
            and (cat == "all" or x["category"] == cat)
-           and (not ql or ql in (x["place"] + " " + x["item"] + " " + x["why"] + " " + x["owner"] + " " + x["check"] + " " + x["rid"]).lower())]
+           and (not ql or ql in (x["place"] + " " + x["item"] + " " + x["why"] + " " + x["owner"] + " " + x["check"] + " " + x["cid"]).lower())]
     return rows, sel, (run_[0] if run_ else None)
 
 def devchecks_page(user, plat, no, res, cat, q):
@@ -1502,7 +1512,7 @@ def devchecks_page(user, plat, no, res, cat, q):
                f'<select name="cat">{opt(cat, [("all", "All categories")] + [(c_, c_) for c_ in cats])}</select>'
                f'<select name="c">{opt(no, [("all", "All checks")] + [(k, f"{b[0]}: {b[1][:50]}") for k, b in sorted(by.items())])}</select>'
                f'<select name="r">{opt(res, [("all", "All results"), ("done", "Done"), ("not done", "Not done"), ("old", "Old backlog")])}</select>'
-               f'<input type="search" name="q" value="{E(q)}" placeholder="Search place, card, reason or person">'
+               f'<input type="search" name="q" value="{E(q)}" placeholder="Search a check ID (W002-PM-WA-07), place, card, reason or person">'
                f'<button class="btn sm">Show</button><a class="btn sm ghost" href="/checks">Clear</a></form>'
                '<div class="tbl-wrap"><table class="cv-tbl dv-tbl"><thead><tr><th>Platform</th><th>Group, project or client</th><th>Check</th><th>Result</th>'
                '<th>Why</th><th>Whose miss</th><th></th></tr></thead><tbody>')
@@ -1510,12 +1520,40 @@ def devchecks_page(user, plat, no, res, cat, q):
     for x in sel[:3000]:
         out.append(f'<tr><td class="nowrap">{E(x["plat_name"])}<div class="cv-sub">{E(x["category"])}</div></td>'
                    f'<td><div class="cv-name" style="font-weight:500">{E(x["place"])}</div>' + (f'<div class="cv-sub" style="max-width:320px">{E(x["item"])}</div>' if x["item"] else "") + '</td>'
-                   f'<td class="nowrap"><span class="ck-no">{E(x["rid"] or x["check"])}</span>{f'<div class="cv-sub">{E(x["check"])}</div>' if x["rid"] and x["rid"] != x["check"] else ""}</td><td class="nowrap"><span class="chip {chip.get(x["raw"], "grey")}">{E(x["result"])}</span></td>'
+                   f'<td class="nowrap"><span class="ck-no">{E(x["cid"])}</span><div class="cv-sub">{E(x["check"])}</div></td><td class="nowrap"><span class="chip {chip.get(x["raw"], "grey")}">{E(x["result"])}</span></td>'
                    f'<td class="small mut">{E(x["why"][:300])}</td><td class="small">{E(x["owner"])}</td>'
                    f'<td class="r nowrap">' + (f'<a class="btn sm ghost why" href="/why?id={urllib.parse.quote(x["miss_id"])}">Why?</a>' if x["miss_id"] else "") + '</td></tr>')
     if not sel: out.append('<tr><td colspan="7"><div class="empty">No checks match.</div></td></tr>')
     out.append('</tbody></table></div></div><p class="mut small">The older rule log (before the V1 checks) is still at <a href="/checks?src=rules">/checks?src=rules</a>.</p>')
     return page("Developer checks", "".join(out), user, "checks")
+
+def number_rows(rows):
+    """Every numbered group, client, room and task, with what is checked on it."""
+    import numbering
+    con = db(); by = {}
+    info = {(r["platform"], r["key"]): dict(r) for r in con.execute("SELECT platform, key, name, category, label FROM places")}
+    titles = dict(con.execute("SELECT id, content FROM td_items").fetchall())
+    plat = {v: k for k, v in numbering.KIND.items()}
+    nums = con.execute("SELECT kind, no, key, name FROM numbers").fetchall(); con.close()
+    for x in rows: by.setdefault(x["num"], []).append(x)
+    out, order = [], "WGUCPTM"
+    for kind, no, key, name in sorted(nums, key=lambda r: (order.index(r[0]), r[1])):
+        num = numbering.show(kind, no); xs = [x for x in by.get(num, []) if x["rid"]]; p = info.get((plat.get(kind), key), {})
+        res = [x["raw"] for x in xs]; any_ = (by.get(num) or [{}])[0]
+        out.append([num, numbering.NAME[kind], numbering.tidy(p.get("name") or titles.get(key) or name or any_.get("item") or any_.get("place")) or "(card deleted in Todoist)", p.get("category") or any_.get("category") or "", p.get("label") or "",
+                    "Yes" if xs else "Completed" if by.get(num) else "No", len(xs), sum(r in ("ok", "done") for r in res), res.count("not done"), res.count("old"), ", ".join(sorted({x["rid"] for x in xs}))])
+    return out
+
+def all_numbers():
+    """{(platform, key): "W003"} for every numbered group, room and project."""
+    import numbering
+    con = db(); back = {v: k for k, v in numbering.KIND.items()}
+    try: out = {(back[r[0]], r[1]): numbering.show(r[0], r[2]) for r in con.execute("SELECT kind, key, no FROM numbers") if r[0] in back}
+    except Exception: out = {}
+    con.close()
+    return out
+
+def numb_tag(n): return f'<b class="numb">{E(n)}</b> ' if n else ""
 
 def rule_rows():
     """Every rule, one per row: the 43 of the new blueprint, then the old-blueprint ones that still run."""
@@ -1541,27 +1579,29 @@ def devchecks_xlsx(plat, no, res, cat, q):
     from openpyxl import Workbook
     from openpyxl.styles import Font, PatternFill
     rows, sel, at = dev_rows(plat, no, res, cat, q)
-    wb = Workbook(); s1 = wb.active; s1.title = "All rules"; ws = wb.create_sheet("Every check")
+    wb = Workbook(); s1 = wb.active; s1.title = "All rules"; s2 = wb.create_sheet("Groups and places"); ws = wb.create_sheet("Every check")
+    s2.append(["Number", "Type", "Name", "Category", "Label", "Checked now", "Checks run", "Done", "Not done", "Old backlog", "Rules checked on it"])
+    for r_ in number_rows(rows): s2.append(r_)
     s1.append(["Rule ID", "Blueprint section", "Where to look", "The rule", "Time limit", "Status", "Note", "Check in V1 sheet", "Misses now", "Rule in Todoist"])
     for r_ in rule_rows(): s1.append(r_)
-    ws.append(["Rule ID", "Run at (IST)", "Platform", "Category", "Group, project or client", "Todoist card", "The rule", "Result", "Why", "Whose miss", "Why that person",
+    ws.append(["Check ID", "Number", "Rule ID", "Run at (IST)", "Platform", "Category", "Group, project or client", "Todoist card", "The rule", "Result", "Why", "Whose miss", "Why that person",
                "Check in V1 sheet", "Rule note", "Rule in Todoist", "Card link", "Why page"])
     when = coverage._t(at).astimezone(IST).strftime("%Y-%m-%d %H:%M") if at and coverage._t(at) else ""
     for x in sel:
-        ws.append([x["rid"] or "no check", when, x["plat_name"], x["category"], x["place"], x["item"], x["rtext"] or x["rule"], x["result"], x["why"], x["owner"], x["owner_why"],
+        ws.append([x["cid"], x["num"], x["rid"] or "completed", when, x["plat_name"], x["category"], x["place"], x["item"], x["rtext"] or x["rule"], x["result"], x["why"], x["owner"], x["owner_why"],
                    x["check"].replace("Check ", "") if x["check_no"] and x["check_no"] < 1000 else "", x["rnote"], x["rurl"], x["link"],
                    f"https://monitoring.insightfusionanalytics.com/why?id={x['miss_id']}" if x["miss_id"] else ""])
     bold, fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="4F35C9")
     red = PatternFill("solid", fgColor="FDECEC"); green = PatternFill("solid", fgColor="EAF7EE")
-    for sh, widths in ((s1, [11, 20, 28, 72, 26, 13, 52, 12, 11, 48]), (ws, [11, 16, 11, 18, 40, 44, 60, 14, 60, 22, 50, 12, 40, 44, 44, 44])):
+    for sh, widths in ((s1, [11, 20, 28, 72, 26, 13, 52, 12, 11, 48]), (s2, [10, 26, 60, 22, 18, 13, 12, 9, 10, 12, 70]), (ws, [24, 10, 12, 16, 11, 18, 40, 44, 60, 14, 60, 22, 50, 12, 40, 44, 44, 44])):
         for c_ in sh[1]: c_.font, c_.fill = bold, fill
         for i, w in enumerate(widths): sh.column_dimensions[chr(65 + i)].width = w
         sh.freeze_panes = "B2"; sh.auto_filter.ref = sh.dimensions
     for r_ in s1.iter_rows(min_row=2): r_[5].fill = green if r_[5].value == "Running" else red
     for r_ in ws.iter_rows(min_row=2):
-        if r_[7].value == "Not done": r_[7].fill = red
-        elif (r_[7].value or "").startswith("Done"): r_[7].fill = green
-    for sh in (s1, ws):
+        if r_[9].value == "Not done": r_[9].fill = red
+        elif (r_[9].value or "").startswith("Done"): r_[9].fill = green
+    for sh in (s1, s2, ws):
         for r_ in sh.iter_rows(min_row=2):
             for c_ in r_:
                 if isinstance(c_.value, str) and c_.value[:1] in "=+@": c_.data_type = "s"       # a card title is text, never a formula
@@ -1572,7 +1612,7 @@ CAT_CLS = {"Project Management": "c1", "Sales": "c2", "Hiring": "c3", "Hackathon
            "Management Tasks": "c6", "Finance & Legal": "c7", "Rest": "c8", "Unsorted": "c0"}
 
 def coverage_page(user, role, tab):
-    s = coverage.summary()
+    s = coverage.summary(); numb = all_numbers()
     con2 = db()
     catmap = {(x[0], x[1]): (x[2], x[3], x[4], x[5]) for x in con2.execute("SELECT platform, key, category, project, cat_reason, cat_by FROM places")}
     nd = not_done_count()
@@ -1665,7 +1705,7 @@ def coverage_page(user, role, tab):
         edit = ""
         if role == "admin" and r["kind"] != "archived":
             edit = f'<td class="r"><button type="button" class="btn sm ghost" onclick="cve({i})">Edit</button></td>'
-        out.append(f'<tr class="cv-row" data-i="{i}"><td><div class="cv-name">{E(r["name"] or r["key"])}'
+        out.append(f'<tr class="cv-row" data-i="{i}"><td><div class="cv-name">{numb_tag(numb.get((r["platform"], r["key"])))}{E(r["name"] or r["key"])}'
                    f'{" <span class=\"chip info\">New</span>" if r["new"] else ""}</div>'
                    + (f'<div class="cv-sub">{E(sub)}</div>' if sub else "") + '</td>'
                    f'<td><span class="cv-plat">{ICON[PICON.get(r["platform"], "file")]}{E(PLAT.get(r["platform"], r["platform"]))}</span></td>'

@@ -102,6 +102,7 @@ def run(con, c, M, out, counted, names):
         when = t(a["event_date"])
         add(395, "todoist", pname.get(a["project_id"], ""), (a["id"],), f"Card deleted before it was done: {x.get('content') or '?'}",
             f"Deleted by {who(a['initiator'])} on {fmt(when)} IST with no tick", owner=v1.Own(who(a["initiator"]), "Deleted the card (Todoist activity log)"), since=iso(when))
+        out[-1]["item"] = a["item_id"]                 # the deleted card itself, so every line has its own ID
     counted[BP + 395] = (len(dels), f"{len(dels)} cards deleted since switch-on on the checked boards")
     # 401: too many cards due today for one person
     today = c.today; per = {}
