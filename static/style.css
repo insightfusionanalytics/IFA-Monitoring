@@ -1003,3 +1003,8 @@ body:has(.bd-main) { background: #fbfbfc; }
 .subrows > .row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 12px; align-items: start; }
 .subrows > .row .side-r { flex-direction: row; align-items: center; }
 @media (max-width: 760px) { .subrows > .row { grid-template-columns: 26px minmax(0, 1fr); } .subrows > .row .side-r { grid-column: 2; flex-wrap: wrap; justify-content: flex-start; } details.subs { padding-left: 16px; } }
+
+/* 27 Dec: the rule behind a miss, with its ID and the way to it in the Todoist blueprint */
+a.rl, a.cd-ck { text-decoration: none; } a.rl:hover, a.cd-ck:hover { text-decoration: underline; }
+.cd-rule { margin: 10px 0; padding: 10px 14px; border-radius: 10px; background: #f6f7fb; font-size: 13px; line-height: 1.5; } .cd-rule .mut { font-size: 12.5px; } .cd-rule a { font-weight: 600; }
+.td-same, .td-wait { white-space: nowrap; } .td-same { color: #0b7a4b; } .td-wait { color: #9a5b00; }

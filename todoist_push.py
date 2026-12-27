@@ -36,15 +36,41 @@ def title(k):
     return "Old backlog" if k == BACKLOG else "Not done" if k == MAIN else f"Not done, part {k[4:]}"
 
 
-def api(commands=None, **params):
-    data = {"commands": json.dumps(commands)} if commands is not None else {"sync_token": "*", **params}
-    req = urllib.request.Request(SYNC, data=urllib.parse.urlencode(data).encode(), headers={"Authorization": f"Bearer {TOKEN}"})
-    for attempt in range(4):
+def call(req):
+    """Todoist allows a number of requests per 15 minutes and other IFA tools use the same account, so wait as long as Todoist asks."""
+    for attempt in range(9):
         try:
             with urllib.request.urlopen(req, timeout=90) as r: return json.load(r)
         except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < 3: time.sleep(15 * (attempt + 1)); continue
-            raise
+            if e.code not in (429, 500, 502, 503) or attempt == 8: raise
+            wait = e.headers.get("Retry-After")
+            if not wait and e.code == 429:
+                try: wait = json.load(e)["error_extra"]["retry_after"]
+                except Exception: pass
+            time.sleep(min(int(wait or 15), 120) + 1 + attempt * 3)
+
+
+def api(commands=None, **params):
+    data = {"commands": json.dumps(commands)} if commands is not None else {"sync_token": "*", **params}
+    return call(urllib.request.Request(SYNC, data=urllib.parse.urlencode(data).encode(), headers={"Authorization": f"Bearer {TOKEN}"}))
+
+
+def rest(what, **q):
+    out, cur = [], None
+    while True:
+        d = call(urllib.request.Request(f"https://api.todoist.com/api/v1/{what}?" + urllib.parse.urlencode({**q, "limit": 200, **({"cursor": cur} if cur else {})}),
+                                        headers={"Authorization": f"Bearer {TOKEN}"}))
+        out += d["results"]; cur = d.get("next_cursor")
+        if not cur: return out
+
+
+def read(pids):
+    """27 Dec: only our own boards. Reading all of IFA's Todoist each time hit the limit, and updates were skipped without a word."""
+    live = {p["id"]: p for p in rest("projects") if not p.get("is_deleted") and not p.get("is_archived")}
+    st = {"projects": live, "sections": [], "items": []}
+    for pid in pids:
+        if pid in live: st["sections"] += rest("sections", project_id=pid); st["items"] += rest("tasks", project_id=pid)
+    return st
 
 
 def send(cmds):
@@ -121,7 +147,7 @@ def build(c, now=None):
              f"**Category:** {c['cat']}  ·  **Platform:** {PLAT.get(c['p'], c['p'])}",
              f"[Open this card on the dashboard]({dash})" + (f"  ·  [Open the source]({c['link']})" if c["link"] else ""), ""]
     for m in ms:
-        lines.append(f"- **{m['c']}** · {esc(short(m['t'], 150))}")
+        lines.append(f"- **{'[' + m['c'] + '](' + m['ru'] + ')' if m['ru'] else m['c']}** · {esc(short(m['t'], 150))}")
         lines.append(f"  whose miss: {esc(m['o'] or m['p'])} · since {m['at']}")
         if m["d"]: lines.append(f"  {esc(short(m['d'], 200))}")
         if m["w"]: lines.append(f"  why this owner: {esc(short(m['w'], 220))}")
@@ -130,11 +156,11 @@ def build(c, now=None):
     if len(desc) > 15000: desc = desc[:14800] + f"\n\n(the list continues on the dashboard: {dash})"
     h = max(m["h"] for m in ms)
     return {"content": f"{short(esc(name), 150)}  ·  {short(esc(what), 90)}", "description": desc, "labels": [person_label(p) for p in people],
-            "priority": 1 if c["old"] else 4 if h >= 72 else 3, "col": column(c), "n": n, "sort": (-h, c["name"].lower(), c["k"])}
+            "priority": 1 if c["old"] else 4 if h >= 72 else 3, "col": column(c), "n": n, "sort": (min(m["s"] for m in ms), c["name"].lower(), c["k"])}
 
 
-def plan():
-    live, back = dashboard()
+def plan(cards=None):
+    live, back = ([c for c in cards if not c["old"]], [c for c in cards if c["old"]]) if cards is not None else dashboard()
     where = split(live)
     want = {}
     for c in live: want[c["k"]] = {**build(c), "board": where[column(c)]}
@@ -146,8 +172,27 @@ def plan():
     return want, live, back, cols, cnt
 
 
+def signature(cards):
+    """What must be the same on both sides, in one short code: every card, its column, its people and its misses."""
+    return hashlib.md5(json.dumps(sorted([c["k"], column(c), sorted({m["p"] for m in c["m"]}), sorted([m["id"], m["c"], m["t"]] for m in c["m"])] for c in cards)).encode()).hexdigest()
+
+
 def main(dry=False):
     if not TOKEN: print("no TODOIST_API_TOKEN"); return
+    if dry: return push(dry=True)
+    import fcntl
+    from common import DB
+    with open(os.path.join(os.path.dirname(DB), "todoist_push.lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)            # one update at a time: the 5 minute timer and the check run can meet
+        fails = []
+        for _ in range(3):
+            fails = push()
+            if not fails: break
+            print("not the same yet:", fails[:3])
+    if fails: raise SystemExit(f"{len(fails)} differences left")
+
+
+def push(dry=False):
     con = db()
     con.executescript("""CREATE TABLE IF NOT EXISTS td_push (key TEXT PRIMARY KEY, task_id TEXT, project_id TEXT, section TEXT, hash TEXT, at TEXT);
                          CREATE TABLE IF NOT EXISTS td_push_board (cat TEXT PRIMARY KEY, project_id TEXT);""")
@@ -159,11 +204,8 @@ def main(dry=False):
             print(f"{title(b)} ({cnt[b]})")
             for c in cols[b]: print(f"   {c}: {sum(1 for v in want.values() if v['board'] == b and v['col'] == c)}")
         print(f"{len(live)} tasks ({misses} misses) + {len(back)} old backlog"); con.close(); return
-    st = api(resource_types=json.dumps(["projects", "sections", "folders", "items"]))
-    folder = next((f for f in st.get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
-    if not folder: raise RuntimeError(f"Todoist folder '{FOLDER_NAME}' not found")
-    projects = {p["id"]: p for p in st["projects"] if not p.get("is_deleted") and not p.get("is_archived")}
     old = dict(con.execute("SELECT cat, project_id FROM td_push_board").fetchall())
+    st = read(old.values()); projects = st["projects"]; folder = None
     boards = {k: old[k] for k in BOARDS if old.get(k) in projects}
     cmds, new_tmp = [], []
     # boards of an earlier layout are archived with their cards, not deleted: they can be opened again in Todoist
@@ -180,6 +222,9 @@ def main(dry=False):
             if p["name"] != name or p.get("view_style") != "board" or p.get("description") != desc:
                 cmds.append(cmd("project_update", {"id": boards[k], "name": name, "view_style": "board", "description": desc}))
         else:
+            if not folder:
+                folder = next((f for f in api(resource_types='["folders"]').get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
+                if not folder: raise RuntimeError(f"Todoist folder '{FOLDER_NAME}' not found")
             t = str(uuid.uuid4()); new_tmp.append(t); boards[k] = t
             cmds.append(cmd("project_add", {"name": name, "workspace_id": folder.get("workspace_id"), "folder_id": folder["id"], "view_style": "board", "description": desc}, t))
     if cmds:
@@ -191,7 +236,7 @@ def main(dry=False):
     for k, v in boards.items(): con.execute("INSERT INTO td_push_board(cat, project_id) VALUES(?,?)", (k, v))
     con.execute("DELETE FROM td_push WHERE project_id NOT IN (%s)" % ",".join("?" * len(boards)), list(boards.values()))
     con.commit()
-    if new_tmp: st = api(resource_types=json.dumps(["projects", "sections", "items"]))
+    if new_tmp: st = read(boards.values())
     mine = set(boards.values())
     items = {i["id"]: i for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
     have = {r[0]: r[1:] for r in con.execute("SELECT key, task_id, project_id, section, hash FROM td_push")}
@@ -238,45 +283,33 @@ def main(dry=False):
     gone = [k for k in have if k not in want]
     for k in gone: con.execute("DELETE FROM td_push WHERE key=?", (k,))
     con.commit()
-    # 4. order: columns as on the dashboard, oldest first inside a column
+    # 4. order: columns as on the dashboard, oldest first inside a column. Read again: this is also the proof that both sides are the same
     tid = dict(con.execute("SELECT key, task_id FROM td_push").fetchall())
-    order, pos = [cmd("section_reorder", {"sections": [{"id": sections[boards[b]][n], "section_order": i + 1} for i, n in enumerate(cols[b])]}) for b in BOARDS if cols[b]], defaultdict(int)
-    seq = []
-    for key, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]):
-        c_ = (v["board"], v["col"]); pos[c_] += 1; it = items.get(tid[key])
-        if not it or it.get("child_order") != pos[c_]: seq.append({"id": tid[key], "child_order": pos[c_]})
-    for i in range(0, len(seq), 200): order.append(cmd("item_reorder", {"items": seq[i:i + 200]}))
-    order.append(cmd("project_reorder", {"projects": [{"id": boards[b], "child_order": i + 1} for i, b in enumerate(BOARDS)]}))
-    send(order)
-    run(con, "todoist_push", True, f"{len(live)} tasks ({misses} misses) and {len(back)} old backlog on Todoist; {len(wrote)} written, {len(extra)} removed")
+    for again in (False, True):
+        if cmds or late or again: st = read(boards.values())
+        items = {i["id"]: i for i in st["items"]}; order = []
+        for b in BOARDS:
+            have_ = [s["name"] for s in sorted((s for s in st["sections"] if s["project_id"] == boards[b]), key=lambda s: s.get("section_order") or 0)]
+            if have_ != cols[b]: order.append(cmd("section_reorder", {"sections": [{"id": sections[boards[b]][n], "section_order": i + 1} for i, n in enumerate(cols[b])]}))
+            for c_ in cols[b]:
+                ks = [k for k, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]) if v["board"] == b and v["col"] == c_]
+                now_ = sorted((k for k in ks if tid.get(k) in items), key=lambda k: items[tid[k]].get("child_order") or 0)
+                if now_ != ks: order += [cmd("item_reorder", {"items": [{"id": tid[k], "child_order": i + 1} for i, k in enumerate(ks)]})]
+        if order and not again: send(order); continue
+        break
+    fails = differ(want, cols, cnt, boards, tid, st)
+    con.execute("INSERT OR REPLACE INTO state(k, v) VALUES('td_match', ?)", (json.dumps({"at": datetime.now(timezone.utc).isoformat(), "ok": not fails, "sig": signature(live + back),
+                "live": len(live), "back": len(back), "fails": fails[:5]}),))
+    run(con, "todoist_push", not fails, f"{len(live)} tasks ({misses} misses) and {len(back)} old backlog on Todoist; {len(wrote)} written, {len(extra)} removed; " + ("the same on both sides" if not fails else f"{len(fails)} differences: {fails[0]}"))
     con.commit(); con.close()
-    print(f"tasks {len(live)} ({misses} misses), old backlog {len(back)}, written {len(wrote)}, removed {len(extra)}")
+    print(f"tasks {len(live)} ({misses} misses), old backlog {len(back)}, written {len(wrote)}, removed {len(extra)}, differences {len(fails)}")
+    return fails
 
 
-def test():
-    """Task by task, both ways: every dashboard task is on Todoist once, in the right column, with every miss and person on it, and Todoist has nothing else."""
-    want, live, back, cols, cnt = plan()
-    fails = []
-    con = db()
-    boards = dict(con.execute("SELECT cat, project_id FROM td_push_board").fetchall())
-    keys = dict(con.execute("SELECT key, task_id FROM td_push").fetchall()); con.close()
-    st = api(resource_types=json.dumps(["projects", "sections", "folders", "items"]))
-    proj = {p["id"]: p for p in st["projects"] if not p.get("is_deleted") and not p.get("is_archived")}
-    secs = {s["id"]: s["name"] for s in st["sections"] if not s.get("is_deleted")}
-    items = {i["id"]: i for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
-    folder = next((f["id"] for f in st.get("folders", []) if f["name"] == FOLDER_NAME and not f.get("is_deleted")), None)
-    others = [p["name"] for p in proj.values() if p.get("folder_id") == folder and p["id"] not in boards.values()]
-    if others: fails.append(f"other boards in the folder: {others}")
-    try:                     # the numbers as a person reads them on the page
-        h = urllib.request.urlopen("http://127.0.0.1:8099/?view=list", timeout=60).read().decode()
-        shown = int(re.search(r'All categories \((\d+)\)', h).group(1)); menu = int(re.search(r'<span class="count">(\d+)</span>', h).group(1))
-        if not shown == menu == len(live): fails.append(f"dashboard page says {shown}, menu {menu}, data {len(live)}")
-        for cat in {c["cat"] for c in live}:
-            m = re.search(re.escape(cat.replace("&", "&amp;")) + r" \((\d+)\)", h); n = sum(c["cat"] == cat for c in live)
-            if not m or int(m.group(1)) != n: fails.append(f"dashboard category {cat}: page {m and m.group(1)}, data {n}")
-    except Exception as e:
-        fails.append(f"could not read the dashboard page: {e}")
-    used, good = set(), defaultdict(int)
+def differ(want, cols, cnt, boards, keys, st, good=None):
+    """Card by card, both ways: every card of the dashboard is on Todoist once, with the same title, column, place in the column, people and text; and nothing else is there."""
+    fails, used, proj = [], set(), st["projects"]
+    secs = {s["id"]: s["name"] for s in st["sections"]}; items = {i["id"]: i for i in st["items"]}
     for k, v in want.items():
         it = items.get(keys.get(k)); w = f"{v['col']} / {v['content'][:70]}"; bad = len(fails)
         if not it: fails.append("missing on Todoist: " + w); continue
@@ -284,24 +317,61 @@ def test():
         used.add(it["id"])
         if it["project_id"] != boards.get(v["board"]): fails.append("wrong board: " + w)
         if secs.get(it.get("section_id")) != v["col"]: fails.append(f"wrong column ({secs.get(it.get('section_id'))}): " + w)
-        if it["content"] != v["content"]: fails.append(f"title differs ({it['content'][:60]}): " + w)
+        if it["content"].strip() != v["content"].strip(): fails.append(f"title differs ({it['content'][:60]}): " + w)
         if sorted(it.get("labels") or []) != sorted(v["labels"]): fails.append(f"person differs ({it.get('labels')}): " + w)
-        if (it.get("description") or "").count("Why is this not done?") != min(v["n"], v["description"].count("Why is this not done?")): fails.append("misses inside the card differ: " + w)
-        if len(fails) == bad: good[(v["board"], v["col"])] += 1
+        if (it.get("description") or "").strip() != v["description"].strip(): fails.append("text inside the card differs: " + w)
+        if it.get("priority") != v["priority"]: fails.append("flag differs: " + w)
+        if len(fails) == bad and good is not None: good[(v["board"], v["col"])] += 1
     for b, pid in boards.items():
         on = [i for i in items.values() if i["project_id"] == pid]
         if len(on) != cnt.get(b, 0): fails.append(f"{title(b)}: Todoist counts {len(on)}, dashboard {cnt.get(b, 0)}")
         if proj.get(pid, {}).get("name") != f"{title(b)} ({cnt.get(b, 0)})": fails.append(f"board name is {proj.get(pid, {}).get('name')}")
-        for i in on:
-            if i["id"] not in used: fails.append(f"extra on Todoist: {i['content'][:80]}")
-    print(f"{'Column':<44}{'dashboard':>10}{'Todoist':>9}{'same':>7}")
+        got = [s["name"] for s in sorted((s for s in st["sections"] if s["project_id"] == pid), key=lambda s: s.get("section_order") or 0)]
+        if got != cols.get(b, []): fails.append(f"{title(b)}: columns are {got}")
+        fails += [f"extra on Todoist: {i['content'][:80]}" for i in on if i["id"] not in used]
+        for c_ in cols.get(b, []):
+            a = [keys.get(k) for k, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]) if v["board"] == b and v["col"] == c_]
+            t = [i["id"] for i in sorted((i for i in on if secs.get(i.get("section_id")) == c_), key=lambda i: i.get("child_order") or 0)]
+            if a != t and set(a) == set(t): fails.append(f"order differs in {c_}")
+    return fails
+
+
+def test():
+    """Reads the dashboard page the way a browser gets it, reads the two Todoist boards, and compares every card. Neither side's own notes are used."""
+    raw = urllib.request.urlopen("http://127.0.0.1:8099/?view=board", timeout=60).read().decode()
+    page = json.loads(re.search(r'<script type="application/json" id="bdata">(.*?)</script>', raw, re.S).group(1))["cards"]
+    want, live, back, cols, cnt = plan(page)
+    con = db(); boards = dict(con.execute("SELECT cat, project_id FROM td_push_board").fetchall()); con.close()
+    st = read(boards.values()); good = defaultdict(int)
+    # which Todoist card is which: from the dashboard link written on the card itself
+    keys, twice = {}, []
+    for i in st["items"]:
+        m = re.search(r"/\?view=board#([^)\s]+)\)", i.get("description") or ""); k = urllib.parse.unquote(m.group(1)) if m else None
+        if k in keys: twice.append(f"two Todoist cards for one dashboard card: {i['content'][:80]}")
+        elif k: keys[k] = i["id"]
+    fails = twice + differ(want, cols, cnt, boards, keys, st, good)
+    home = next((st["projects"][p].get("folder_id") for p in boards.values() if p in st["projects"]), None)
+    others = [p["name"] for p in st["projects"].values() if home and p.get("folder_id") == home and p["id"] not in boards.values()]
+    if others: fails.append(f"other boards in the folder: {others}")
+    h = urllib.request.urlopen("http://127.0.0.1:8099/?view=list", timeout=60).read().decode()          # the numbers as a person reads them
+    shown = int(re.search(r'All categories \((\d+)\)', h).group(1)); menu = int(re.search(r'<span class="count">(\d+)</span>', h).group(1))
+    if not shown == menu == len(live): fails.append(f"dashboard list says {shown}, menu {menu}, board {len(live)}")
+    for cat in {c["cat"] for c in live}:
+        m = re.search(re.escape(cat.replace("&", "&amp;")) + r" \((\d+)\)", h); n = sum(c["cat"] == cat for c in live)
+        if not m or int(m.group(1)) != n: fails.append(f"dashboard category {cat}: list {m and m.group(1)}, board {n}")
+    secs = {s["id"]: s["name"] for s in st["sections"]}
+    print(f"{'Column':<34}{'dashboard':>10}{'Todoist':>9}{'same':>7}")
     for b in cols:
         for c in cols[b]:
             n = sum(1 for v in want.values() if v["board"] == b and v["col"] == c)
-            t = sum(1 for i in items.values() if i["project_id"] == boards.get(b) and secs.get(i.get("section_id")) == c)
-            print(f"{('old: ' if b == BACKLOG else '') + c:<44}{n:>10}{t:>9}{good[(b, c)]:>7}")
-    print(f"{'Not done':<44}{len(live):>10}{sum(1 for i in items.values() for b, p in boards.items() if b != BACKLOG and i['project_id'] == p):>9}   {sum(len(c['m']) for c in live)} misses inside")
-    print(f"{'Old backlog':<44}{len(back):>10}{sum(1 for i in items.values() if i['project_id'] == boards.get(BACKLOG)):>9}")
+            t = sum(1 for i in st["items"] if i["project_id"] == boards.get(b) and secs.get(i.get("section_id")) == c)
+            print(f"{('old: ' if b == BACKLOG else '') + c:<34}{n:>10}{t:>9}{good[(b, c)]:>7}")
+    for name, n, bs in (("Not done", len(live), [b for b in boards if b != BACKLOG]), ("Old backlog", len(back), [BACKLOG])):
+        print(f"{name:<34}{n:>10}{sum(1 for i in st['items'] if i['project_id'] in [boards.get(b) for b in bs]):>9}{sum(v for (b, c), v in good.items() if b in bs):>7}")
+    if "--each" in sys.argv:
+        items = {i["id"]: i for i in st["items"]}
+        for k, v in sorted(want.items(), key=lambda kv: (kv[1]["board"] == BACKLOG, list(cols[kv[1]["board"]]).index(kv[1]["col"]), kv[1]["sort"])):
+            it = items.get(keys.get(k)); print("\t".join([title(v["board"]), v["col"], v["content"], (it or {}).get("content", "MISSING"), ", ".join(v["labels"]), ", ".join((it or {}).get("labels", [])), str(v["n"])]))
     print(f"problems: {len(fails)}")
     for f in fails[:40]: print("  " + f)
     return not fails

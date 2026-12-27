@@ -285,7 +285,7 @@ def v1_item(m, show_open=True, cls="row"):
             f'<div><div class="who"><span>{E(m["title"])}</span>{dup}</div>'
             f'<div class="line2"><a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a> · whose miss: <b>{E(m["owner"] or "")}</b></div>'
             f'<div class="line2 small">{E(m["detail"] or "")}</div>{ev}</div>'
-            f'<div class="side-r"><span class="chip cno">{E(("Check " if m["check_no"] < 100 else "") + v1.LABEL(m["check_no"]))}</span>'
+            f'<div class="side-r">{rid_chip(m)}'
             f'<span class="chip grey">{E(age_text(since))}</span>{lnk}{why_btn(m)}</div></div>')
 
 FLAG = {24: "f-red", 31: "f-orange", 26: "f-blue", 32: "f-purple", 25: "f-pink", 901: "f-teal", 1400: "f-amber", 1395: "f-red", 1402: "f-blue"}
@@ -314,11 +314,11 @@ def items_html(ms, dupcards=None, by_task=False):
         g.sort(key=lambda m: (m["check_no"] != 24, m["check_no"], m["since"] or ""))
         title = (g[0]["place"] if by_task and g[0]["platform"] != "todoist" else CARD_TITLE.sub("", g[0]["title"], count=1)) or g[0]["title"]
         same = {"todoist": "task", "crm": "client", "upwork": "room"}.get(g[0]["platform"], "chat") if by_task else "task"
-        nos = [m["check_no"] for m in g]
+        nos = [m["check_no"] for m in g]; first_ = {m["check_no"]: m for m in reversed(g)}
         flags = (f'<span class="flag f-ink">Same {same} · {len(g)} misses</span>' if len(g) > 1 else "")
         flags += (f'<span class="flag f-red">Date moved ×{nos.count(24)}</span>' if nos.count(24) > 1 else "")
         flags += (f'<span class="flag f-pink" title="{E(dupcards[tid])}">Duplicate card on this board</span>' if dup_card else "")
-        flags += "".join(f'<span class="flag {FLAG.get(n, "f-grey")}">{E(("Check " if n < 100 else "") + v1.LABEL(n))}</span>'
+        flags += "".join(rid_chip(first_[n], f'flag {FLAG.get(n, "f-grey")}')
                          for n in sorted(set(nos)))
         owners = sorted({m["owner"] or "" for m in g} - {""})
         first = min((coverage._t(m["since"]) for m in g if m["since"]), default=None)
@@ -404,6 +404,34 @@ def set_persons(rows):
         m["person"] = o
     return rows
 
+_catof = [0, None]
+def rid(m):
+    """The rule ID of a miss, the same as in the Todoist blueprint (blueprint.py)."""
+    import blueprint
+    cat = m.get("category")
+    if not cat:
+        if time.time() - _catof[0] > 30: con = db(); _catof[:] = [time.time(), v1_category(con)]; con.close()
+        cat = _catof[1](m)
+    return blueprint.rule(m["check_no"], cat)
+
+def rid_chip(m, cls="chip cno"):
+    r = rid(m); tip = " · ".join(x for x in (r["text"], r["check"], r["note"]) if x)
+    return (f'<a class="{cls} rl" href="{E(r["url"])}" target="_blank" rel="noopener" title="{E(tip)}. Open the rule in Todoist">{E(r["id"])}</a>' if r["url"] else f'<span class="{cls}" title="{E(tip)}">{E(r["id"])}</span>')
+
+def rule_line(m):
+    r = rid(m)
+    return (f'<b>{E(r["id"])}</b> · {E(r["text"])}<br><span class="mut">{E(r["where"])}{" · time limit: " + E(r["limit"]) if r["limit"] else ""}{" · " + E(r["check"]) + " in the V1 sheet" if r["check"] else ""}</span> '
+            f'<a href="{E(r["url"])}" target="_blank" rel="noopener">Open the rule in Todoist</a>' + (f'<br><span class="mut">{E(r["note"])}</span>' if r["note"] else "")) if r["url"] else E(r["id"])
+
+def todoist_match(cards):
+    """Is Todoist the same as this page right now? todoist_push.py compares every card after each update and leaves the result here."""
+    import todoist_push
+    con = db(); row = con.execute("SELECT v FROM state WHERE k='td_match'").fetchone(); con.close()
+    if not row: return ""
+    x = json.loads(row[0]); mins = int((datetime.now(timezone.utc) - datetime.fromisoformat(x["at"])).total_seconds() // 60)
+    if x["ok"] and x["sig"] == todoist_push.signature(cards): return f'<i>·</i><span class="td-same" title="Every card was compared with Todoist {mins} min ago: same cards, columns, order, people and text">same on Todoist</span>'
+    return f'<i>·</i><span class="td-wait" title="The dashboard changed a moment ago. Todoist follows within 5 minutes. Last compared {mins} min ago">{"Todoist is updating" if mins < 20 else "Todoist is behind"}</span>'
+
 def board_cards(ms, dupcards, old=False):
     """Everything the list view shows for these misses, grouped into cards."""
     import v1
@@ -426,7 +454,8 @@ def board_cards(ms, dupcards, old=False):
         for m in g:
             s_ = coverage._t(m["since"]); n = m["check_no"]; title = tidy(m["title"])
             if tidy(name): title = title.replace(": " + tidy(name), "", 1)
-            rows.append({"id": m["id"], "c": ("Check " if n < 100 else "") + v1.LABEL(n), "rule": tidy((ALL.get(n) or ("", ""))[1]), "t": title,
+            rows.append({"id": m["id"], "c": (R := rid(m))["id"], "n": R["check"], "ru": R["url"], "rw": R["where"], "rn": R["note"], "rl": R["limit"],
+                         "rule": R["text"] or tidy((ALL.get(n) or ("", ""))[1]), "t": title, "s": int(s_.timestamp()) if s_ else 0,
                          "d": tidy(m["detail"]), "e": tidy(m["evidence"]), "o": m["owner"] or "", "p": m["person"], "w": tidy(m.get("owner_why")),
                          "at": s_.astimezone(IST).strftime("%d %b, %H:%M IST").lstrip("0") if s_ else "", "age": age_text(s_), "h": int((now - s_).total_seconds() // 3600) if s_ else 0,
                          "l": m.get("link") or "", "mv": n == 24})
@@ -445,7 +474,7 @@ def not_done_board(user, role):
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
     svg = lambda d_: f'<svg viewBox="0 0 24 24" aria-hidden="true">{d_}</svg>'
-    out = [f'<div class="head bd-head"><div><h1>Not done</h1><p title="Rules checked {E(when)}, refreshed every 30 min"><b>{nd_tasks(allmain)}</b> not done<i>·</i>{nmiss(len(allmain))} in them<i>·</i>{waiting} {"client" if waiting == 1 else "clients"} waiting<i>·</i>{closed} closed in 24 h<i>·</i>checked {E(when)}</p></div>'
+    out = [f'<div class="head bd-head"><div><h1>Not done</h1><p title="Rules checked {E(when)}, refreshed every 30 min"><b>{nd_tasks(allmain)}</b> not done<i>·</i>{nmiss(len(allmain))} in them<i>·</i>{waiting} {"client" if waiting == 1 else "clients"} waiting<i>·</i>{closed}\u00a0closed\u00a0in\u00a024\u00a0h<i>·</i>checked\u00a0{E(when).replace(" ", "\u00a0")}{todoist_match(cards)}</p></div>'
            f'<div class="bd-tools"><label class="bd-find">{svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')}<input id="bq" type="search" placeholder="Search" aria-label="Search client, card, person or check"></label>'
            f'<details class="bd-disp" id="bdisp"><summary>{svg('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>')}<span id="bdlab">Group: Category</span></summary><div class="bd-pop">'
            '<h3>Group by</h3><div class="bd-opts" role="group" aria-label="Group by">'
@@ -739,6 +768,8 @@ def v1_page(user, c):
         nd_all = len(not_done_rows(d))
         rules_n = sum(len(d.counted(no)) for no in v1.CHECKS if no > 32)
         cleanup = nd_tasks([m for m in d.rows if m.get("kind") == "cleanup"])
+        import blueprint
+        ids_of = lambda no: " · rule " + " / ".join(blueprint.CHECK[no]) if no in blueprint.CHECK else ""
         def trow(no, what, area, whose, v1row=True):
             n = len(d.counted(no))
             ch = d.checked.get(no, (0, "not run yet"))[1]
@@ -746,7 +777,7 @@ def v1_page(user, c):
             lab = f'{n} {"changed in 24 h" if no == 23 else "counted"}'
             return (f'<a class="{"row" if v1row else "row x"}" href="/v1?c={no}" data-n="{n}">'
                     f'<span class="ck-no">{E(v1.LABEL(no))}</span>'
-                    f'<div class="ck-what"><div class="who"><span>{E(clean(what))}</span></div><div class="line2">{E(area)} · whose miss: {E(whose)}</div></div>'
+                    f'<div class="ck-what"><div class="who"><span>{E(clean(what))}</span></div><div class="line2">{E(area)} · whose miss: {E(whose)}{E(ids_of(no))}</div></div>'
                     f'<div class="line2 small ck-read hide-sm" title="{E(ch)}">{E(ch)}</div>'
                     f'<span class="ck-cnt"><span class="chip {cls}">{E(lab)}</span></span><span class="ck-go">›</span></a>')
         def tcard(gid, title, hint, rows_, n, total_checks, hit):
@@ -1128,7 +1159,7 @@ def why_page(user, mid):
     place_link = f'<a class="plink" href="/group?name={urllib.parse.quote(m["place"] or "")}">{E(m["place"])}</a>'
     body = [f'<a class="crumb" href="javascript:history.back()">← Back</a><div class="head"><div><h1>Why is this not done?</h1>'
             f'<p>The full trail for one item: where it came from, which check, what the system read, how it decided, and why this owner.</p></div></div>',
-            f'<div class="card wy-top"><div class="wy-top-in"><span class="chip cno">{E(lab)}</span>'
+            f'<div class="card wy-top"><div class="wy-top-in">{rid_chip(m)}'
             f'<span class="chip {"late" if kind == "miss" and not m.get("dup_of") else "grey"}">{E(status)}</span></div>'
             f'<div class="wy-title">{E(m["title"])}</div><div class="mut">{E(PLAT.get(m["platform"], m["platform"]))} · {place_link} · whose miss: <b>{E(m["owner"] or "")}</b></div></div>']
     body.append('<div class="card wy-steps">')
@@ -1138,7 +1169,7 @@ def why_page(user, mid):
         ("Todoist card", (f'{E(card["content"])} · board {E(card["board"] or "")} · column {E(card["section"] or "none")} · assignee '
                           f'{E(card["assignee"] or "nobody")} · due {E((card["due_date"] or "none")[:10])} · added by {E(card["adder"] or "?")}') if card else "")])))
     body.append(step(2, "The check that found it", kv([
-        ("Check", E(lab)), ("The rule", E(clean(rule))), ("Area", E(area)), ("Whose miss, by the rule", E(whose_rule)),
+        ("Rule in the blueprint", rule_line(m)), ("Check", E(lab)), ("What it looks for", E(clean(rule))), ("Area", E(area)), ("Whose miss, by the rule", E(whose_rule)),
         ("What this check read on the last run", E(checked[1]) if checked else "not run yet"),
         ("Last run", f'{f(run_[0])}{"" if run_[1] else " (with a fault: " + E(str(run_[2])[:160]) + ")"}' if run_ else "")])))
     ev = (f'<div class="quote">{E(m["evidence"])}</div>' if m.get("evidence") else "")
@@ -1401,7 +1432,7 @@ def checks_page(user, plat, res, q):
 def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
     """24 Dec meeting: every individual check of the last run (check x place or card), done or not done, with the reason,
     and for a not-done line the item it made, whose miss and why. One function for the page and the Excel file."""
-    import v1
+    import v1, blueprint
     con = db()
     getcat = v1_category(con)
     names = dict(con.execute("SELECT id, name FROM td_projects").fetchall())
@@ -1420,6 +1451,7 @@ def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
         rows.append({"platform": r["platform"], "plat_name": PLAT.get(r["platform"], r["platform"]), "category": cat_, "place": place,
                      "item": item_title, "item_id": r["item"] or "", "check_no": r["check_no"],
                      "check": ("Check " if r["check_no"] < 100 else "") + v1.LABEL(r["check_no"]) if r["check_no"] else "Completed",
+                     "rid": (R := blueprint.rule(r["check_no"], cat_))["id"] if r["check_no"] else "", "rurl": R["url"] if r["check_no"] else "", "rtext": R["text"] if r["check_no"] else "", "rnote": R["note"] if r["check_no"] else "",
                      "rule": clean((ALL.get(r["check_no"]) or ("", "Card in a Completed column: no checks needed"))[1]),
                      "result": result, "raw": r["result"], "why": why,
                      "owner": (m or {}).get("owner") or "", "owner_why": (m or {}).get("owner_why") or "", "miss_id": (m or {}).get("id") or "",
@@ -1429,7 +1461,7 @@ def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
     sel = [x for x in rows if (plat == "all" or x["platform"] == plat) and (no == "all" or str(x["check_no"]) == no)
            and (res == "all" or (res == "done" and x["raw"] in ("ok", "done")) or x["raw"] == res)
            and (cat == "all" or x["category"] == cat)
-           and (not ql or ql in (x["place"] + " " + x["item"] + " " + x["why"] + " " + x["owner"] + " " + x["check"]).lower())]
+           and (not ql or ql in (x["place"] + " " + x["item"] + " " + x["why"] + " " + x["owner"] + " " + x["check"] + " " + x["rid"]).lower())]
     return rows, sel, (run_[0] if run_ else None)
 
 def devchecks_page(user, plat, no, res, cat, q):
@@ -1478,44 +1510,61 @@ def devchecks_page(user, plat, no, res, cat, q):
     for x in sel[:3000]:
         out.append(f'<tr><td class="nowrap">{E(x["plat_name"])}<div class="cv-sub">{E(x["category"])}</div></td>'
                    f'<td><div class="cv-name" style="font-weight:500">{E(x["place"])}</div>' + (f'<div class="cv-sub" style="max-width:320px">{E(x["item"])}</div>' if x["item"] else "") + '</td>'
-                   f'<td class="nowrap"><span class="ck-no">{E(x["check"])}</span></td><td class="nowrap"><span class="chip {chip.get(x["raw"], "grey")}">{E(x["result"])}</span></td>'
+                   f'<td class="nowrap"><span class="ck-no">{E(x["rid"] or x["check"])}</span>{f'<div class="cv-sub">{E(x["check"])}</div>' if x["rid"] and x["rid"] != x["check"] else ""}</td><td class="nowrap"><span class="chip {chip.get(x["raw"], "grey")}">{E(x["result"])}</span></td>'
                    f'<td class="small mut">{E(x["why"][:300])}</td><td class="small">{E(x["owner"])}</td>'
                    f'<td class="r nowrap">' + (f'<a class="btn sm ghost why" href="/why?id={urllib.parse.quote(x["miss_id"])}">Why?</a>' if x["miss_id"] else "") + '</td></tr>')
     if not sel: out.append('<tr><td colspan="7"><div class="empty">No checks match.</div></td></tr>')
     out.append('</tbody></table></div></div><p class="mut small">The older rule log (before the V1 checks) is still at <a href="/checks?src=rules">/checks?src=rules</a>.</p>')
     return page("Developer checks", "".join(out), user, "checks")
 
+def rule_rows():
+    """Every rule, one per row: the 43 of the new blueprint, then the old-blueprint ones that still run."""
+    import v1, blueprint as B
+    new, old = B.cards(); d = v1_data(); back = {}
+    for no, ids in B.CHECK.items():
+        for i in ids: back.setdefault(i, []).append(no)
+    getcat_ = {}
+    for m in not_done_rows(d): getcat_[rid(m)["id"]] = getcat_.get(rid(m)["id"], 0) + 1
+    out = []
+    for i in B.CARD:
+        c = new.get(i, {}); nos = [n for n in back[i] if n in v1.CHECKS]
+        why = "" if nos else next((v1.NOT_LIVE[n] for n in back[i] if n in v1.NOT_LIVE), "Not running yet.")
+        out.append([i, c.get("section") or B.SECTION[i[:2]], c.get("source") or B.SRC[i[3:5]], c.get("text", ""), c.get("limit", ""), "Running" if nos else "Not running", why,
+                    ", ".join("Extra %d" % (n - 900) if n > 900 else str(n) for n in back[i]), getcat_.get(i, 0), c.get("url", "")])
+    for no, v in v1.BP_CHECKS.items():
+        c = old.get(no - 1000, {})
+        out.append([f"BP {no - 1000}", c.get("section", ""), c.get("source", ""), clean(v[1]), c.get("limit", ""), "Running", "From the old blueprint; not in the new one yet.", "", getcat_.get(f"BP {no - 1000}", 0), c.get("url", "")])
+    return out
+
 def devchecks_xlsx(plat, no, res, cat, q):
     import io
     from openpyxl import Workbook
-    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.styles import Font, PatternFill
     rows, sel, at = dev_rows(plat, no, res, cat, q)
-    wb = Workbook(); ws = wb.active; ws.title = "Every check"
-    head = ["Run at (IST)", "Platform", "Category", "Group, project or client", "Todoist card", "Check", "The rule", "Result", "Why",
-            "Whose miss", "Why that person", "Card link", "Why page"]
-    ws.append(head)
+    wb = Workbook(); s1 = wb.active; s1.title = "All rules"; ws = wb.create_sheet("Every check")
+    s1.append(["Rule ID", "Blueprint section", "Where to look", "The rule", "Time limit", "Status", "Note", "Check in V1 sheet", "Misses now", "Rule in Todoist"])
+    for r_ in rule_rows(): s1.append(r_)
+    ws.append(["Rule ID", "Run at (IST)", "Platform", "Category", "Group, project or client", "Todoist card", "The rule", "Result", "Why", "Whose miss", "Why that person",
+               "Check in V1 sheet", "Rule note", "Rule in Todoist", "Card link", "Why page"])
     when = coverage._t(at).astimezone(IST).strftime("%Y-%m-%d %H:%M") if at and coverage._t(at) else ""
     for x in sel:
-        ws.append([when, x["plat_name"], x["category"], x["place"], x["item"], x["check"], x["rule"], x["result"], x["why"],
-                   x["owner"], x["owner_why"], x["link"], f"https://monitoring.insightfusionanalytics.com/why?id={x['miss_id']}" if x["miss_id"] else ""])
-    s2 = wb.create_sheet("By check")
-    s2.append(["Check", "The rule", "Run", "Done", "Not done", "Old backlog"])
-    by = {}
-    for x in sel:
-        b = by.setdefault(x["check_no"], [x["check"], x["rule"], 0, 0, 0, 0]); b[2] += 1
-        b[3 if x["raw"] in ("ok", "done") else 4 if x["raw"] == "not done" else 5] += 1
-    for k in sorted(by): s2.append(by[k])
+        ws.append([x["rid"] or "no check", when, x["plat_name"], x["category"], x["place"], x["item"], x["rtext"] or x["rule"], x["result"], x["why"], x["owner"], x["owner_why"],
+                   x["check"].replace("Check ", "") if x["check_no"] and x["check_no"] < 1000 else "", x["rnote"], x["rurl"], x["link"],
+                   f"https://monitoring.insightfusionanalytics.com/why?id={x['miss_id']}" if x["miss_id"] else ""])
     bold, fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="4F35C9")
     red = PatternFill("solid", fgColor="FDECEC"); green = PatternFill("solid", fgColor="EAF7EE")
-    for sh, widths in ((ws, [16, 11, 18, 40, 44, 10, 50, 14, 60, 22, 50, 40, 40]), (s2, [10, 70, 8, 8, 10, 12])):
+    for sh, widths in ((s1, [11, 20, 28, 72, 26, 13, 52, 12, 11, 48]), (ws, [11, 16, 11, 18, 40, 44, 60, 14, 60, 22, 50, 12, 40, 44, 44, 44])):
         for c_ in sh[1]: c_.font, c_.fill = bold, fill
         for i, w in enumerate(widths): sh.column_dimensions[chr(65 + i)].width = w
-        sh.freeze_panes = "A2"; sh.auto_filter.ref = sh.dimensions
+        sh.freeze_panes = "B2"; sh.auto_filter.ref = sh.dimensions
+    for r_ in s1.iter_rows(min_row=2): r_[5].fill = green if r_[5].value == "Running" else red
     for r_ in ws.iter_rows(min_row=2):
-        res_ = r_[7].value
-        if res_ == "Not done": r_[7].fill = red
-        elif (res_ or "").startswith("Done"): r_[7].fill = green
-        for c_ in (r_[6], r_[8], r_[10]): c_.alignment = Alignment(wrap_text=False)
+        if r_[7].value == "Not done": r_[7].fill = red
+        elif (r_[7].value or "").startswith("Done"): r_[7].fill = green
+    for sh in (s1, ws):
+        for r_ in sh.iter_rows(min_row=2):
+            for c_ in r_:
+                if isinstance(c_.value, str) and c_.value[:1] in "=+@": c_.data_type = "s"       # a card title is text, never a formula
     buf = io.BytesIO(); wb.save(buf)
     return buf.getvalue()
 

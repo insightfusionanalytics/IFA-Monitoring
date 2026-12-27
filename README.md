@@ -16,7 +16,7 @@ settings and keys in /etc/ifa-monitor.env and the client lists in /etc/ifa-monit
 WhatsApp comes from the Chrome extension (../whatsapp-extension), every 30 min while WhatsApp Web is open.
 
 ## Files
-- app.py: pages (Not done as list or board, What we read, Checks) and WhatsApp intake. static/board.js: the board view (grouping, search, card popup). static/style.css: same look as the IFA Upwork dashboard.
+- app.py: pages (Not done, What we read, Checks) and WhatsApp intake. static/style.css: same look as the IFA Upwork dashboard.
 - coverage.py: what is read, source health. checklist_places.json: phase-1 places from the monitoring checklist.
 - rules.py: exact checks (reply within 24 h, overdue / repeating Todoist tasks); closes items by itself.
 - ai.py: AI checks (promises, requests, meetings, files) with quote checks; unsure = review.
@@ -26,3 +26,5 @@ WhatsApp comes from the Chrome extension (../whatsapp-extension), every 30 min w
 
 ## Sign-in
 Off for now (OPEN_ACCESS=1 in /etc/ifa-monitor.env). Set it to 0 and restart ifa-collector-ingest to turn sign-in back on.
+- blueprint.py: one ID per rule (PM-TD-02 = Project Management, Check Todoist tasks, rule 2), the same in the Todoist blueprint, on the dashboard, in the Excel and on the Todoist cards. IDs are never renumbered. `--write` puts them in front of the rule names.
+- todoist_push.py: keeps the two boards in "Tasks Not Done" the same as the dashboard, every 5 minutes and after each check run. `--test` compares the page with Todoist card by card; `--test --each` prints every pair.

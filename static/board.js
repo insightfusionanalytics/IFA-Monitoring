@@ -7,17 +7,18 @@
   var uniq = function (a) { return a.filter(function (x, i) { return x && a.indexOf(x) === i; }); };
   var AGES = ['Over a week', '3 to 7 days', '1 to 3 days', 'Today'], OLD = 'Old backlog';
   var ageOf = function (h) { return h >= 168 ? AGES[0] : h >= 72 ? AGES[1] : h >= 24 ? AGES[2] : AGES[3]; };
-  var by = 'cat', order = [], cur = null, closing = null, trail = {}, last = null;
-  try { by = localStorage.getItem('bdBy') || 'cat'; } catch (e) {}
-  if (['cat', 'cp', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cat';
+  var by = 'cp', order = [], cur = null, closing = null, trail = {}, last = null;
+  try { by = localStorage.getItem('bdBy2') || 'cp'; } catch (e) {}
+  if (['cat', 'cp', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cp';
 
   var K = {};
   D.cards.forEach(function (c) {
     K[c.k] = c;
-    c.who = uniq(c.m.map(function (m) { return m.p; })); c.checks = uniq(c.m.map(function (m) { return m.c; }));
+    c.who = uniq(c.m.map(function (m) { return m.p; })); c.checks = uniq(c.m.map(function (m) { return m.c; })); c.ru = {}; c.m.forEach(function (m) { c.ru[m.c] = m.ru; });
     c.h = Math.max.apply(null, c.m.map(function (m) { return m.h; }));
+    c.s = Math.min.apply(null, c.m.map(function (m) { return m.s; }));
     c.age = c.m.filter(function (m) { return m.h === c.h; })[0].age; c.moved = c.m.filter(function (m) { return m.mv; }).length;
-    c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e; })).join(' ').toLowerCase();
+    c.txt = [c.name, c.place, c.cat, c.lab, D.plat[c.p], c.asg, c.who.join(' '), c.checks.join(' ')].concat(c.m.map(function (m) { return m.t + ' ' + m.d + ' ' + m.e + ' ' + m.n + ' ' + m.rule; })).join(' ').toLowerCase();
   });
 
   var SHORT = { 'Project Management': 'PM', 'Management Tasks': 'Management', 'Product Development': 'Product', 'Finance & Legal': 'Finance' };
@@ -32,7 +33,7 @@
   var ord = {}; try { ord = JSON.parse(localStorage.getItem('bdOrd') || '{}') || {}; } catch (e) {}
   function oid(col) { return by + '|' + col; }
   function sortCol(list, col) {
-    var o = ord[oid(col)]; list.sort(function (a, b) { return b.h - a.h || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.k < b.k ? -1 : 1); });
+    var o = ord[oid(col)]; list.sort(function (a, b) { return a.s - b.s || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.k < b.k ? -1 : 1); });
     if (!o) return list;
     return list.filter(function (c) { return o.indexOf(c.k) < 0; }).concat(list.filter(function (c) { return o.indexOf(c.k) >= 0; }).sort(function (a, b) { return o.indexOf(a.k) - o.indexOf(b.k); }));
   }
@@ -94,6 +95,8 @@
   }
   function day(d) { var x = d.split('-'); return +x[2] + ' ' + ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][x[1] - 1] + ' ' + x[0]; }
 
+  function ruleTag(id, url) { return url ? '<a class="flag cd-ck" target="_blank" rel="noopener" title="Open the rule in Todoist" href="' + esc(url) + '">' + esc(id) + '</a>' : '<span class="flag cd-ck">' + esc(id) + '</span>'; }
+
   function fill(c) {
     var grp = '/group?name=' + encodeURIComponent(c.place), chat = c.p === 'whatsapp' || c.p === 'telegram', many = uniq(c.m.map(function (m) { return m.l; })).length > 1;
     var src = { todoist: 'Todoist', upwork: 'Upwork', crm: 'Todoist' }[c.p] || D.plat[c.p];
@@ -105,10 +108,11 @@
       ['What closes it', c.old ? 'It leaves this list once the card is done or gets a new date.' : 'It closes by itself, within 30 minutes of the work being done.']];
     body.innerHTML = '<div class="cd-main"><h2 id="cd-t">' + esc(c.name) + '</h2><div class="flags"><span class="flag f-ink">' + (c.old ? 'Old backlog, not counted' : c.m.length === 1 ? '1 miss' : c.m.length + ' misses') + '</span>' +
       (c.moved > 1 ? '<span class="flag f-red">Date moved ' + c.moved + ' times</span>' : '') + (c.dup ? '<span class="flag f-red">Duplicate card on this board</span>' : '') +
-      c.checks.map(function (t) { return '<span class="flag cd-ck">' + esc(t) + '</span>'; }).join('') + '</div>' + (c.dup ? '<p class="mut small cd-dup">' + esc(c.dup) + '.</p>' : '') +
+      c.checks.map(function (t) { return ruleTag(t, c.ru[t]); }).join('') + '</div>' + (c.dup ? '<p class="mut small cd-dup">' + esc(c.dup) + '.</p>' : '') +
       '<section><h3>What was missed</h3>' + c.m.map(function (m) {
-        return '<div class="cd-miss"><div class="cd-mt"><span class="flag cd-ck">' + esc(m.c) + '</span><span class="mut small">Since ' + esc(m.at) + ' (' + esc(m.age) + ')</span></div><b class="cd-mn">' + esc(m.t) + '</b>' +
-          (m.d ? '<p>' + esc(m.d) + '</p>' : '') + (m.e ? '<div class="quote">' + esc(m.e) + '</div>' : '') + (m.rule ? '<p class="mut small">The rule: ' + esc(m.rule) + '</p>' : '') +
+        return '<div class="cd-miss"><div class="cd-mt">' + ruleTag(m.c, m.ru) + '<span class="mut small">Since ' + esc(m.at) + ' (' + esc(m.age) + ')</span></div><b class="cd-mn">' + esc(m.t) + '</b>' +
+          (m.d ? '<p>' + esc(m.d) + '</p>' : '') + (m.e ? '<div class="quote">' + esc(m.e) + '</div>' : '') + (m.rule ? '<div class="cd-rule"><b>Rule ' + esc(m.c) + '</b> ' + esc(m.rule) + (m.rl ? '<span class="mut"> · time limit: ' + esc(m.rl.replace(' (version 1)', '')) + '</span>' : '') +
+            (m.rw ? '<div class="mut">' + esc(m.rw) + (m.n ? ' · ' + esc(m.n) + ' in the V1 sheet' : '') + '</div>' : '') + (m.rn ? '<div class="mut">' + esc(m.rn) + '</div>' : '') + (m.ru ? '<a target="_blank" rel="noopener" href="' + esc(m.ru) + '">Open the rule in Todoist</a>' : '') + '</div>' : '') +
           '<p class="small">Whose miss: <b' + (m.o === D.none ? ' class="warn"' : '') + '>' + esc(m.o) + '</b>' + (m.w ? '<span class="mut">. ' + esc(m.w) + '</span>' : '') + '</p>' +
           (D.admin || (many && m.l) ? '<div class="cd-act">' + (many && m.l ? '<a class="btn sm ghost" target="_blank" rel="noopener" href="' + esc(m.l) + '">Open in ' + src + '</a>' : '') +
           (D.admin ? '<a class="btn sm ghost" href="/why?id=' + encodeURIComponent(m.id) + '">Full trail</a>' : '') + '</div>' : '') + '</div>';
@@ -262,7 +266,7 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
   });
-  document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy', by); } catch (e) {} draw(); }); });
+  document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy2', by); } catch (e) {} draw(); }); });
   var dp = $('bdisp');
   document.addEventListener('pointerdown', function (e) { if (dp.open && !dp.contains(e.target)) dp.open = false; });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && dp.open) { dp.open = false; dp.querySelector('summary').focus(); } });
