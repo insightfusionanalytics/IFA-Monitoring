@@ -13,16 +13,16 @@ CREATE TABLE IF NOT EXISTS cmd_invites(code_hash TEXT PRIMARY KEY, name TEXT, ex
 CREATE TABLE IF NOT EXISTS cmd_pending(token TEXT PRIMARY KEY, tg_id TEXT, action TEXT, at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS cmd_log(id INTEGER PRIMARY KEY, at TEXT DEFAULT (datetime('now')), who TEXT, via TEXT, what TEXT, task_id TEXT, before TEXT, after TEXT, undone_at TEXT);
 CREATE TABLE IF NOT EXISTS v1_wrong(miss_id TEXT PRIMARY KEY, sig TEXT, cid TEXT, place TEXT, title TEXT, reason TEXT, who TEXT, via TEXT, was TEXT, at TEXT DEFAULT (datetime('now')), undone_at TEXT);"""
-HELP = """<b>What you can send</b>
+HELP = """<b>What you can send</b> (use the number from your own list)
 <code>list</code> your open tasks (<code>list 2</code> for the next ones)
-<code>W045</code> show one task, client or group
-<code>W045 date 5 Jan</code> set the date on the card
-<code>T0283 deadline 5 Jan</code> set the deadline (separate from the date)
-<code>T0283 assign Chirag</code> change who the card is assigned to
-<code>T0283 done</code> complete the card
-<code>W045 card Client Name</code> write this chat on that client's CRM card
-<code>C012 line Telegram: none; GitHub: none</code> add lines to the card (write the link, or none if there is none)
-<code>W045-SA-CR-01 wrong: reason</code> the flag is wrong
+<code>W000</code> show one task, client or group
+<code>W000 date 5 Jan</code> set the date on the card
+<code>T0000 deadline 5 Jan</code> set the deadline (separate from the date)
+<code>T0000 assign Chirag</code> change who the card is assigned to
+<code>T0000 done</code> complete the card
+<code>W000 card Client Name</code> write this chat on that client's CRM card
+<code>C000 line Telegram: none; GitHub: none</code> add lines to the card (write the link, or none if there is none)
+<code>W000-SA-CR-01 wrong: reason</code> the flag is wrong
 <code>undo</code> take back your last change
 
 I always show the change first. Nothing happens before you tap <b>Yes</b>."""
