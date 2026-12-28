@@ -111,3 +111,32 @@ def test_list_says_each_name_once(monkeypatch):
             {"id": "b", "num": "W002", "platform": "whatsapp", "place": "IFA - Client - Otto", "title": "Client not answered", "person": "Rhea", "since": "2"}]
     monkeypatch.setattr(app, "v1_data", lambda: None); monkeypatch.setattr(app, "nd_numbers", lambda d: (rows,)); monkeypatch.setattr(app, "set_persons", lambda r: None)
     a = C.message("1", "list")[0]; assert "<b>T0001</b> Send the plan\n   Past its due date 17 Dec\n" in a and "<b>W002</b> IFA - Client - Otto\n   Client not answered" in a and a.count("Send the plan") == 1
+
+def test_the_team_group(monkeypatch):
+    os.environ.setdefault("TELEGRAM_MONITOR_BOT_TOKEN", "x")
+    import telegram_bot as B
+    out = []; monkeypatch.setattr(B, "tg", lambda m, **p: out.append((m, p)))
+    con = common.db(); con.execute("DELETE FROM state WHERE k='cmd_group'"); con.execute("INSERT INTO cmd_people(tg_id,name) VALUES('9','Ajinkya Dhumal')"); con.commit()
+    G = {"id": -5, "type": "group", "title": "Team"}
+    def send(text, i, first="Oskar", chat=G):
+        out.clear(); u = {"message": {"text": text, "message_id": 3, "chat": chat, "from": {"id": i, "first_name": first}}}
+        w = B.wants(con, u); con.commit()
+        if w: B.handle(u)
+        return out[-1][1] if out else None
+    def tap(p, i, k=0, chat=G):
+        out.clear(); B.handle({"callback_query": {"id": "q", "data": p["reply_markup"]["inline_keyboard"][0][k]["callback_data"], "from": {"id": i, "first_name": "Oskar"}, "message": {"message_id": 4, "chat": chat}}}); return out
+    assert send("W045", 1) is None                                                             # not connected yet: silent
+    assert "Only Ajinkya" in send("/connect", 1)["text"]
+    assert "client group" in send("/connect", 9, chat={"id": -6, "type": "group", "title": "IFA - Client - Nadi"})["text"]
+    assert "is connected" in send("/connect@ifa_monitoring_bot", 9)["text"]
+    for t in ("hello team", "T0283 is ready, who can look?", "done", "the list is long", "ok 5 Jan"): assert send(t, 70) is None, t
+    assert send("W045", 70, chat={"id": -6, "type": "group", "title": "Other"}) is None        # no other group
+    p = send("W045 date 2099-01-05", 70); assert "Do this?" in p["text"] and p["reply_parameters"]["message_id"] == 3 and not SENT
+    o = tap(p, 71); assert o[0][0] == "answerCallbackQuery" and "Only the person" in o[0][1]["text"] and len(o) == 1 and not SENT      # someone else taps
+    o = tap(p, 70); assert "Done" in o[-1][1]["text"] and "Oskar" in o[-1][1]["text"] and CARD["c1"]["due"]["date"] == "2099-01-05"
+    assert con.execute("SELECT who FROM cmd_log").fetchone()[0] == "Oskar"
+    priv = {"id": 1, "type": "private"}; assert "only for the IFA team" in send("W045", 70, chat={"id": 70, "type": "private"})["text"]       # the group does not open the private chat
+    p = send("W045 date 2099-02-05", 1, chat=priv); o = tap(p, 1, chat=priv); assert o[-1][1]["chat_id"] == "-5" and "in the private chat" in o[-1][1]["text"]
+    assert C.team_name(con, {"id": 88, "first_name": "Sambhavi", "last_name": "S"}) == "Sambhavi Sabesan"
+    B.wants(con, {"message": {"chat": G, "from": {"id": 1}, "migrate_to_chat_id": -100}}); assert C.group(con) == "-100"
+    con.execute("DELETE FROM state WHERE k='cmd_group'"); con.commit()

@@ -1,6 +1,6 @@
-"""28 Dec: short commands in a private chat with the monitoring bot. Fixed words, no AI: the bot shows the card and the change, and nothing is
+"""28 Dec: short commands to the monitoring bot, in one team group (Anmol: "so I can see what is happening") or in a private chat. Fixed words, no AI: the bot shows the card and the change, and nothing is
 written before the same person taps Yes. Nothing is ever deleted, every change is logged (cmd_log) and "undo" puts it back.
-Only people with a personal link (cmd_people) can use it."""
+Who can use it: the members of the connected group, and in a private chat only people with a personal link (cmd_people)."""
 import hashlib, html, json, re, secrets, sys, urllib.request, uuid
 from datetime import date, datetime, timedelta, timezone
 from common import db, mask
@@ -316,14 +316,52 @@ def do(con, who, a):
     return f"Done. <a href=\"{url(a['task'])}\">Open the card</a>\nThe flag closes at the next check, within 30 minutes. Send <code>undo</code> to take it back."
 
 
-def message(tg_id, text):
-    """One private message -> (answer, token for the Yes / No buttons or None)."""
+# ---------------------------------------------------------------- the team group
+WORDS = r"date|due|deadline|assign|done|complete|line|card|wrong"
+
+def is_command(text):
+    """In a group people also just talk: the bot answers only a message that is clearly a command."""
+    s = re.sub(r"\s+", " ", re.sub(r"@\w+bot\b", "", text or "", flags=re.I)).strip().lstrip("/")
+    return bool(re.fullmatch(r"(?:my )?(?:list|tasks)(?: \d+)?|undo|help|connect", s, re.I) or re.fullmatch(r"[WGUCPTM]\d{2,5}(?:(?:-[A-Z0-9]+)+(?:/\d+)?)?(?:[\s:,]+(?:" + WORDS + r")\b.*)?", s, re.I))
+
+
+def group(con):
+    r = con.execute("SELECT v FROM state WHERE k='cmd_group'").fetchone(); return r[0] if r else None
+
+
+def team_name(con, user):
+    """The name for the log and for "list": from the personal link, else the team member with this first name, else the Telegram name."""
+    import app
+    r = con.execute("SELECT name FROM cmd_people WHERE tg_id=?", (str(user["id"]),)).fetchone()
+    if r: return r[0]
+    full = " ".join(x for x in (user.get("first_name"), user.get("last_name")) if x) or user.get("username") or str(user["id"])
+    hit = [n for n in app.TEAM_NAMES if n.split()[0].lower() == full.lower().split()[0]]
+    return hit[0] if len(hit) == 1 else full
+
+
+def connect(con, chat, user):
+    """/connect in a group makes it the command group. Only Ajinkya or Anmol, known by their personal link, and never in a client group."""
+    r = con.execute("SELECT name FROM cmd_people WHERE tg_id=?", (str(user["id"]),)).fetchone()
+    if not r or r[0] not in ("Ajinkya Dhumal", "Anmol Pathak"): return "Only Ajinkya or Anmol can connect a group."
+    if re.search(r"\bclient\b", chat.get("title") or "", re.I): return "This looks like a client group, so I did not connect it. Please use a group with only the IFA team."
+    con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('cmd_group',?)", (str(chat["id"]),))
+    con.execute("INSERT INTO audit(username, action, detail) VALUES(?,?,?)", (r[0], "telegram command group", chat.get("title") or ""))
+    return "✅ This group is connected. Everyone in this group can now send commands here, and everyone sees each change.\n\n" + HELP
+
+
+def pending_for(tok):
+    con = db(); setup(con); r = con.execute("SELECT tg_id FROM cmd_pending WHERE token=?", (tok,)).fetchone(); con.close(); return r[0] if r else None
+
+
+def message(tg_id, text, name=None):
+    """One message -> (answer, token for the Yes / No buttons or None). name: only for a member of the connected group."""
     con = db(); setup(con)
     try:
-        if m := re.fullmatch(r"/start ([\w-]{20,})", (text or "").strip()): join(con, tg_id, m[1])
+        if not name and (m := re.fullmatch(r"/start ([\w-]{20,})", (text or "").strip())): join(con, tg_id, m[1])
         p = con.execute("SELECT name FROM cmd_people WHERE tg_id=?", (str(tg_id),)).fetchone()
+        if name: p = (name,)
         if not p: return "This bot is only for the IFA team. Ask Ajinkya for your personal link.", None
-        a = plan(con, p[0], text); tok = secrets.token_urlsafe(12)
+        a = plan(con, p[0], text); a["who"] = name; tok = secrets.token_urlsafe(12)
         con.execute("DELETE FROM cmd_pending WHERE tg_id=? OR at < datetime('now','-15 minutes')", (str(tg_id),))
         con.execute("INSERT INTO cmd_pending(token, tg_id, action) VALUES(?,?,?)", (tok, str(tg_id), json.dumps(a)))
         return a["text"] + "\n\nDo this?", tok
@@ -338,8 +376,9 @@ def answer(tg_id, tok, yes):
         r = con.execute("SELECT action FROM cmd_pending WHERE token=? AND tg_id=? AND at >= datetime('now','-15 minutes')", (tok, str(tg_id))).fetchone()
         p = con.execute("SELECT name FROM cmd_people WHERE tg_id=?", (str(tg_id),)).fetchone()
         con.execute("DELETE FROM cmd_pending WHERE token=? AND tg_id=?", (tok, str(tg_id))); con.commit()
+        a = json.loads(r[0]) if r else {}
+        if a.get("who"): p = (a["who"],)
         if not r or not p: return "This question is no longer open. Please send the command again."
-        a = json.loads(r[0])
         if not yes: return "OK, nothing was changed."
         return a["text"] + "\n\n✅ " + do(con, p[0], a)
     except Say as s: return str(s)

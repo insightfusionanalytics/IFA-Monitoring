@@ -8,7 +8,7 @@ settings and keys in /etc/ifa-monitor.env and the client lists in /etc/ifa-monit
 | Service | When | What |
 |---|---|---|
 | ifa-collector-ingest.service | always, 127.0.0.1:8099 | web app (app.py) + WhatsApp intake /api/scan/whatsapp |
-| ifa-telegram-bot.service | always | telegram_bot.py: saves messages from groups @ifa_monitoring_bot is in (telegram_poll.py) and answers commands in private chats (commands.py) |
+| ifa-telegram-bot.service | always | telegram_bot.py: saves messages from groups @ifa_monitoring_bot is in (telegram_poll.py) and answers commands in the one connected team group (/connect) and in private chats (commands.py) |
 | ifa-collector-todoist.timer | every 10 min | todoist_poll.py: projects, open tasks, comments, completed tasks |
 | ifa-collector-upwork.timer | every 10 min | upwork_poll.py: rooms from the Upwork agent DB (/opt/upwork-agent/data/agent.db, read only) |
 | ifa-collector-rules.timer | every 10 min | rules.py: categories, rule checks, Checks log |

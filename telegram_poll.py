@@ -39,7 +39,7 @@ def text_of(m):
     if "document" in m: label = f"[file: {m['document'].get('file_name', '')}]"
     return (label + " " + (m.get("caption") or "")).strip()
 
-def main(wait=0, on_private=None):
+def main(wait=0, on_private=None, wants=None):
     """Read what is new and stop. telegram_bot.py keeps it running, so commands are answered at once."""
     con = db()
     row = con.execute("SELECT v FROM state WHERE k='tg_offset'").fetchone()
@@ -53,7 +53,7 @@ def main(wait=0, on_private=None):
             if not ups: break
             for u in ups:
                 offset = u["update_id"] + 1
-                if on_private and ("callback_query" in u or (u.get("message") or {}).get("chat", {}).get("type") == "private"):
+                if on_private and wants(con, u):
                     con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('tg_offset',?)", (str(offset),)); con.commit()      # a command runs once, also after a restart
                     on_private(u); continue
                 if "my_chat_member" in u:
