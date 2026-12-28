@@ -8,7 +8,7 @@ settings and keys in /etc/ifa-monitor.env and the client lists in /etc/ifa-monit
 | Service | When | What |
 |---|---|---|
 | ifa-collector-ingest.service | always, 127.0.0.1:8099 | web app (app.py) + WhatsApp intake /api/scan/whatsapp |
-| ifa-collector-telegram.timer | every 5 min | telegram_poll.py: messages from groups @ifa_monitoring_bot is in |
+| ifa-telegram-bot.service | always | telegram_bot.py: saves messages from groups @ifa_monitoring_bot is in (telegram_poll.py) and answers commands in private chats (commands.py) |
 | ifa-collector-todoist.timer | every 10 min | todoist_poll.py: projects, open tasks, comments, completed tasks |
 | ifa-collector-upwork.timer | every 10 min | upwork_poll.py: rooms from the Upwork agent DB (/opt/upwork-agent/data/agent.db, read only) |
 | ifa-collector-rules.timer | every 10 min | rules.py: categories, rule checks, Checks log |
@@ -29,3 +29,4 @@ Off for now (OPEN_ACCESS=1 in /etc/ifa-monitor.env). Set it to 0 and restart ifa
 - blueprint.py: one ID per rule (PM-TD-02 = Project Management, Check Todoist tasks, rule 2), the same in the Todoist blueprint, on the dashboard, in the Excel and on the Todoist cards. IDs are never renumbered. `--write` puts them in front of the rule names.
 - todoist_push.py: keeps the boards in "Tasks Not Done" (one per category, plus Old backlog) the same as the dashboard, every 5 minutes and after each check run. `--test` compares the page with Todoist card by card; `--test --each` prints every pair.
 - numbering.py: a permanent number for everything we check (W003 WhatsApp, G Telegram, U Upwork room, P Todoist project, T Todoist task, C CRM client, M team member) and one ID per check on it: W003-PM-WA-07. Given once in the check run (table `numbers`), never reused; renaming keeps the number.
+- commands.py: the Telegram commands (date, deadline, assign, done, line, card, wrong, undo). Shows the change, waits for Yes, logs everything (cmd_log), never deletes. `commands.py invite "Full Name"` prints a personal one-time link, `commands.py remove "Full Name"` takes access away. Also the Wrong flag button and page (/wrong).
