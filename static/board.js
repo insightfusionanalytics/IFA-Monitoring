@@ -7,9 +7,9 @@
   var uniq = function (a) { return a.filter(function (x, i) { return x && a.indexOf(x) === i; }); };
   var AGES = ['Over a week', '3 to 7 days', '1 to 3 days', 'Today'], OLD = 'Old backlog';
   var ageOf = function (h) { return h >= 168 ? AGES[0] : h >= 72 ? AGES[1] : h >= 24 ? AGES[2] : AGES[3]; };
-  var by = 'cp', order = [], cur = null, closing = null, trail = {}, last = null;
-  try { by = localStorage.getItem('bdBy2') || 'cp'; } catch (e) {}
-  if (['cat', 'cp', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cp';
+  var by = 'cat', order = [], cur = null, closing = null, trail = {}, last = null;
+  try { by = localStorage.getItem('bdBy3') || 'cat'; } catch (e) {}
+  if (['cat', 'cp', 'who', 'plat', 'age'].indexOf(by) < 0) by = 'cat';
 
   var K = {};
   D.cards.forEach(function (c) {
@@ -34,8 +34,18 @@
   function oid(col) { return by + '|' + col; }
   function sortCol(list, col) {
     var o = ord[oid(col)]; list.sort(function (a, b) { return a.s - b.s || (a.name.toLowerCase() < b.name.toLowerCase() ? -1 : a.name.toLowerCase() > b.name.toLowerCase() ? 1 : a.k < b.k ? -1 : 1); });
-    if (!o) return list;
-    return list.filter(function (c) { return o.indexOf(c.k) < 0; }).concat(list.filter(function (c) { return o.indexOf(c.k) >= 0; }).sort(function (a, b) { return o.indexOf(a.k) - o.indexOf(b.k); }));
+    if (o) list = list.filter(function (c) { return o.indexOf(c.k) < 0; }).concat(list.filter(function (c) { return o.indexOf(c.k) >= 0; }).sort(function (a, b) { return o.indexOf(a.k) - o.indexOf(b.k); }));
+    return by === 'cat' ? list.map(function (c, i) { return [partNo(c), i, c]; }).sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; }).map(function (x) { return x[2]; }) : list;
+  }
+
+  /* 28 Dec: a category column shows its platforms one after the other, with the same names and numbers as the columns of that board on Todoist */
+  var PL = Object.keys(D.plat);
+  function part(c) { return c.old ? cp(c) : D.plat[c.p]; }
+  function partNo(c) { return (c.old ? (D.cats.indexOf(c.cat) + 1) * 10 : 0) + PL.indexOf(c.p); }
+  function cardsHtml(list, n) {
+    var seen = ''; return list.map(function (c) {
+      var p = part(c), h = ''; if (by === 'cat' && p !== seen) { seen = p; h = '<div class="k-ph">' + esc(p) + '<b>' + list.filter(function (x) { return part(x) === p; }).length + '</b></div>'; }
+      return h + cardHtml(c, n); }).join('');
   }
   function saveOrd() { try { localStorage.setItem('bdOrd', JSON.stringify(ord)); } catch (e) {} }
 
@@ -66,6 +76,7 @@
     var s = q.value.trim().toLowerCase(), cols = {}, names;
     var hit = D.cards.filter(function (c) { return (!s || c.txt.indexOf(s) >= 0) && (!fc.value || c.cat === fc.value) && (!fp.value || c.p === fp.value); });
     hit.forEach(function (c) { colsOf(c).forEach(function (n) { (cols[n] = cols[n] || { n: 0, c: [] }).c.push(c); cols[n].n += countIn(c, n); }); });
+    if (by === 'cat' && !s && !fc.value && !fp.value) D.cats.forEach(function (n) { cols[n] = cols[n] || { n: 0, c: [] }; });       /* every category is shown, as on Todoist */
     names = Object.keys(cols).filter(function (n) { return !isOld(n); });
     var plats = Object.keys(D.plat).map(function (p) { return D.plat[p]; });
     var both = [].concat.apply([], D.cats.map(function (c) { return plats.map(function (p) { return sc(c) + ' \u00b7 ' + p; }); }));
@@ -76,8 +87,8 @@
     board.innerHTML = names.map(function (n) {
       var list = sortCol(cols[n].c, n);
       list.forEach(function (c) { if (order.indexOf(c.k) < 0) order.push(c.k); });
-      return '<section data-col="' + esc(n) + '" class="kcol' + (isOld(n) ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b>' + list.length + '</b>' + (isOld(n) ? '' : '<small class="k-mi">' + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '</small>') +
-        (isOld(n) ? '<small>not counted</small>' : '') + (ord[oid(n)] ? '<button type="button" class="k-reset" title="Put this column back to oldest first">Reset order</button>' : '') + (n.indexOf('Unsorted') === 0 && D.admin ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + list.map(function (c) { return cardHtml(c, n); }).join('') + '</div></section>';
+      return '<section data-col="' + esc(n) + '" class="kcol' + (isOld(n) ? ' old' : '') + '" aria-label="' + esc(n) + '"><header><h2>' + esc(n) + '</h2><b>' + list.length + '</b>' + (isOld(n) || !cols[n].n ? '' : '<small class="k-mi">' + cols[n].n + (cols[n].n === 1 ? ' miss' : ' misses') + '</small>') +
+        (isOld(n) ? '<small>not counted</small>' : '') + (ord[oid(n)] ? '<button type="button" class="k-reset" title="Put this column back to oldest first">Reset order</button>' : '') + (n.indexOf('Unsorted') === 0 && D.admin && list.length ? '<a href="/sort">Sort them</a>' : '') + '</header><div class="kcards">' + (cardsHtml(list, n) || '<p class="k-none">' + (D.checked.indexOf(n) >= 0 ? 'Nothing open here.' : 'Nothing in this category is checked yet.') + '</p>') + '</div></section>';
     }).join('') || '<div class="bd-empty">Nothing matches. Clear the search or the filters to see every card.</div>';
     cancelAnimationFrame(glide); board.scrollLeft = 0;
     var zero = fixed && by !== 'age' && by !== 'cp' && !s && !fc.value && !fp.value ? fixed.filter(function (n) { return !cols[n] && n !== 'Unsorted'; }) : [];
@@ -189,13 +200,15 @@
     else if (d.card.nextElementSibling !== d.next0) {
       var all = sortCol(D.cards.filter(function (c) { return colsOf(c).indexOf(col) >= 0; }), col).map(function (c) { return c.k; }).filter(function (x) { return x !== k; });
       var p = d.card.previousElementSibling, n = d.card.nextElementSibling;
+      while (p && !p.dataset.k) p = p.previousElementSibling; while (n && !n.dataset.k) n = n.nextElementSibling;
       all.splice(p ? all.indexOf(p.dataset.k) + 1 : n ? all.indexOf(n.dataset.k) : 0, 0, k);
       var isNew = !ord[oid(col)]; ord[oid(col)] = all; saveOrd();
       if (isNew) { var b = document.createElement('button'); b.type = 'button'; b.className = 'k-reset'; b.textContent = 'Reset order'; b.title = 'Put this column back to oldest first'; d.list.previousElementSibling.querySelector('b').after(b); }
     }
     if (keep && !home && document.elementFromPoint(d.px, d.py) && document.elementFromPoint(d.px, d.py).closest('.kcol')) toast('It stays in ' + col + '. A card leaves by itself once the work is done.');
     order = uniq(Array.prototype.map.call(board.querySelectorAll('.kc'), function (b) { return b.dataset.k; }));
-    var r = d.card.getBoundingClientRect(), g = d.ghost, done = function () { g.remove(); d.card.classList.remove('kc-gap'); };
+    var r = d.card.getBoundingClientRect(), g = d.ghost, done = function () { g.remove(); d.card.classList.remove('kc-gap');
+      if (by === 'cat' && !drag) { var x = board.scrollLeft, y = d.list.scrollTop, i = Array.prototype.indexOf.call(board.children, d.list.parentNode); draw(); board.scrollLeft = x; if (board.children[i]) board.children[i].querySelector('.kcards').scrollTop = y; } };
     board.classList.remove('moving'); g.classList.remove('up'); g.classList.add('home'); g.style.translate = r.left + 'px ' + r.top + 'px';
     setTimeout(done, calm ? 0 : 210);
   }
@@ -267,7 +280,7 @@
     if (e.key === 'Escape') { e.preventDefault(); close(); }
     else if (e.key === 'ArrowRight') { e.preventDefault(); step(1); } else if (e.key === 'ArrowLeft') { e.preventDefault(); step(-1); }
   });
-  document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy2', by); } catch (e) {} draw(); }); });
+  document.querySelectorAll('[data-by]').forEach(function (b) { b.addEventListener('click', function () { by = b.dataset.by; try { localStorage.setItem('bdBy3', by); } catch (e) {} draw(); }); });
   var dp = $('bdisp');
   document.addEventListener('pointerdown', function (e) { if (dp.open && !dp.contains(e.target)) dp.open = false; });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && dp.open) { dp.open = false; dp.querySelector('summary').focus(); } });

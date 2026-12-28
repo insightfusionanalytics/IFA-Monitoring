@@ -475,11 +475,12 @@ def board_cards(ms, dupcards, old=False):
     return out
 
 def not_done_board(user, role):
-    d = v1_data(); con = db(); dupcards = duplicate_cards(con); con.close()
+    d = v1_data(); con = db(); dupcards = duplicate_cards(con)
+    checked = [r[0] for r in con.execute("SELECT DISTINCT p.category FROM v1_place_log l JOIN places p ON p.platform=l.platform AND p.key=l.key")]; con.close()
     allmain, back, waiting, closed, when = nd_numbers(d)
     set_persons(allmain + back)
     cards = board_cards(allmain, dupcards) + board_cards(back, dupcards, old=True)
-    data = {"cards": cards, "cats": list(categorize.CATEGORIES) + ["Unsorted"], "plat": PLAT, "admin": role == "admin", "none": __import__("v1").NO_OWNER}
+    data = {"cards": cards, "cats": list(categorize.CATEGORIES), "checked": checked, "plat": PLAT, "admin": role == "admin", "none": __import__("v1").NO_OWNER}
     js = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("&", "\\u0026")
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
@@ -488,7 +489,7 @@ def not_done_board(user, role):
            f'<div class="bd-tools"><label class="bd-find">{svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/>')}<input id="bq" type="search" placeholder="Search" aria-label="Search client, card, person or check"></label>'
            f'<details class="bd-disp" id="bdisp"><summary>{svg('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/>')}<span id="bdlab">Group: Category</span></summary><div class="bd-pop">'
            '<h3>Group by</h3><div class="bd-opts" role="group" aria-label="Group by">'
-           + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category"), ("cp", "Category and platform (as in Todoist)"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
+           + "".join(f'<button type="button" data-by="{k}">{t}</button>' for k, t in (("cat", "Category (as in Todoist)"), ("cp", "Category and platform"), ("who", "Person"), ("plat", "Platform"), ("age", "Age")))
            + f'</div><h3>Show only</h3><select id="bcat" aria-label="Category">{opt([("", "All categories")] + [(c, c) for c in cats])}</select>'
            f'<select id="bplat" aria-label="Platform">{opt([("", "All platforms")] + list(PLAT.items()))}</select></div></details>'
            f'{view_switch("board")}<a class="bd-ic" href="/v1/report.pdf" title="Daily report (PDF)" aria-label="Daily report (PDF)">{ICON["file"]}</a></div></div>'] + nd_alerts(d)
@@ -814,7 +815,8 @@ def v1_page(user, c):
         tiles.append(("gb", "Blueprint", bp_n, len(v1.BP_CHECKS)))
         notlive = "".join(f'<a class="ck-nl" href="/v1?c={no}"><span class="ck-no grey">{no}</span><span>{E(v1.NOT_LIVE[no])}</span></a>' for no in sorted(v1.NOT_LIVE))
         tiles.append(("gn", "Not live", None, len(v1.NOT_LIVE)))
-        body = ('<div class="grid g4">' + stat(total, "Misses counted today", "the V1 checks below (1 to 32); each repeats daily", "late" if total else "")
+        body = ('<div class="grid g4 g5">' + stat(nd_tasks(not_done_rows(d)), "Not done tasks", "the one number: the same on the home page and on Todoist", "late", href="/")
+                + stat(total, "Misses counted today", "the V1 checks below (1 to 32); each repeats daily", "late" if total else "")
                 + stat(len(live), "Checks live", f"of the {len(v1.STAGE1)} stage-1 checks; plain rules, no AI")
                 + stat(rules_n + bp_n, "Rule and blueprint misses", "the extra and blueprint checks below")
                 + stat(cleanup, "Old cards to clean up", "listed once, not counted", href="/v1?c=cleanup") + '</div>'
@@ -1491,9 +1493,9 @@ def devchecks_page(user, plat, no, res, cat, q):
            f'<a class="btn ghost" href="/checks.xlsx">{ICON["file"]}Excel: everything</a></div></div>']
     out.append('<div class="grid g4">' + stat(f"{len(rows):,}", "Checks run", "one line per check per place or card")
                + stat(f"{n_done:,}", "Done", "the rule was met", "ok")
-               + stat(f"{n_nd:,}", "Not done", f"{sum(1 for x in rows if x['raw'] == 'not done' and x['platform'] in PLAT):,} on the five platforms (the Not done page), "
+               + stat(f"{n_nd:,}", "Misses", f"{sum(1 for x in rows if x['raw'] == 'not done' and x['platform'] in PLAT):,} of them are in the {nd_tasks(not_done_rows(v1_data()))} tasks of the Not done page and Todoist, "
                       f"the rest team and monitor items", "late" if n_nd else "")
-               + stat(f"{n_old:,}", "Old backlog", "late before 1 Dec, listed once, not counted") + '</div>')
+               + stat(f"{n_old:,}", "Old backlog misses", f"in the {nd_tasks([m for m in v1_data().rows if m.get('kind') == 'cleanup'])} old tasks shown on the Not done page and Todoist; not counted") + '</div>')
     # by check
     by = {}
     for x in rows: by.setdefault(x["check_no"], [x["check"], x["rule"], 0, 0, 0])
