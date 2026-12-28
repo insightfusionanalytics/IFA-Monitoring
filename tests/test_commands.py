@@ -104,3 +104,10 @@ def test_dates_and_strange_text():
         with pytest.raises(C.Say): C.parse_date(s, t)
     for s in ("", "hello there", "W999 date 5 Jan", "W045 delete", "<b>x</b>", "'; DROP TABLE numbers;--", "W045 date", "W045 assign", "W045 card", "T0283 line"):
         assert C.message("1", s)[1] is None and not SENT, s
+
+def test_list_says_each_name_once(monkeypatch):
+    import app
+    rows = [{"id": "a", "num": "T0001", "platform": "todoist", "place": "Board", "title": "Past its due date 2026-12-17: **Send the plan**", "person": "Rhea Doer", "since": "1"},
+            {"id": "b", "num": "W002", "platform": "whatsapp", "place": "IFA - Client - Otto", "title": "Client not answered", "person": "Rhea", "since": "2"}]
+    monkeypatch.setattr(app, "v1_data", lambda: None); monkeypatch.setattr(app, "nd_numbers", lambda d: (rows,)); monkeypatch.setattr(app, "set_persons", lambda r: None)
+    a = C.message("1", "list")[0]; assert "<b>T0001</b> Send the plan\n   Past its due date 17 Dec\n" in a and "<b>W002</b> IFA - Client - Otto\n   Client not answered" in a and a.count("Send the plan") == 1

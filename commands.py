@@ -155,7 +155,11 @@ def my_list(con, name, page):
     if not items: return f"No open tasks for {E(name)}."
     page = max(1, min(page, pages)); out = [f"<b>{len(items)} open tasks for {E(name)}</b> (oldest first, page {page} of {pages})\n"]
     for num, ms in items[(page - 1) * n: page * n]:
-        out.append(f"<b>{E(num)}</b> {E(re.sub(r'^.*?: ', '', ms[0]['title']) if ms[0]['platform'] == 'todoist' else ms[0]['place'])[:80]}\n   {E(ms[0]['title'] if len(ms) == 1 else str(len(ms)) + ' misses')[:110]}")
+        a = ms[0]; what, _, rest = a["title"].partition(": ")                 # a Todoist title is "Past its due date 2026-12-17: name of the card"
+        on_card = a["platform"] == "todoist" and rest
+        nm = re.sub(r"\*\*|__", "", rest if on_card else a["place"]); why = (what if on_card else a["title"]) if len(ms) == 1 else f"{len(ms)} misses"
+        why = re.sub(r"\d{4}-\d\d-\d\d", lambda d: datetime.strptime(d[0], "%Y-%m-%d").strftime("%-d %b"), why)
+        out.append(f"<b>{E(num)}</b> {E(nm if len(nm) <= 90 else nm[:89].rstrip() + '…')}\n   {E(why[:110])}")
     return "\n".join(out) + "\n\nSend a number to open it" + (f", or <code>list {page + 1}</code> for more." if page < pages else ".")
 
 
