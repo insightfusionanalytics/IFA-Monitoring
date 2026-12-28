@@ -39,18 +39,23 @@ def text_of(m):
     if "document" in m: label = f"[file: {m['document'].get('file_name', '')}]"
     return (label + " " + (m.get("caption") or "")).strip()
 
-def main():
+def main(wait=0, on_private=None):
+    """Read what is new and stop. telegram_bot.py keeps it running, so commands are answered at once."""
     con = db()
     row = con.execute("SELECT v FROM state WHERE k='tg_offset'").fetchone()
     offset = int(row[0]) if row else 0
     total = 0
     try:
         while True:
-            ups = call("getUpdates", offset=offset, timeout=0, limit=100,
-                       allowed_updates=json.dumps(["message", "edited_message", "my_chat_member"]))
+            ups = call("getUpdates", offset=offset, timeout=wait, limit=100,
+                       allowed_updates=json.dumps(["message", "edited_message", "my_chat_member", "callback_query"]))
+            wait = 0
             if not ups: break
             for u in ups:
                 offset = u["update_id"] + 1
+                if on_private and ("callback_query" in u or (u.get("message") or {}).get("chat", {}).get("type") == "private"):
+                    con.execute("INSERT OR REPLACE INTO state(k,v) VALUES('tg_offset',?)", (str(offset),)); con.commit()      # a command runs once, also after a restart
+                    on_private(u); continue
                 if "my_chat_member" in u:
                     c = u["my_chat_member"]["chat"]
                     con.execute("INSERT INTO tg_chats(chat_id,title,bot_status) VALUES(?,?,?) ON CONFLICT(chat_id) DO UPDATE SET "

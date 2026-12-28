@@ -127,7 +127,7 @@
             (m.rw ? '<div class="mut">' + esc(m.rw) + (m.n ? ' · ' + esc(m.n) + ' in the V1 sheet' : '') + '</div>' : '') + (m.rn ? '<div class="mut">' + esc(m.rn) + '</div>' : '') + (m.ru ? '<a target="_blank" rel="noopener" href="' + esc(m.ru) + '">Open the rule in Todoist</a>' : '') + '</div>' : '') +
           '<p class="small">Whose miss: <b' + (m.o === D.none ? ' class="warn"' : '') + '>' + esc(m.o) + '</b>' + (m.w ? '<span class="mut">. ' + esc(m.w) + '</span>' : '') + '</p>' +
           (D.admin || (many && m.l) ? '<div class="cd-act">' + (many && m.l ? '<a class="btn sm ghost" target="_blank" rel="noopener" href="' + esc(m.l) + '">Open in ' + src + '</a>' : '') +
-          (D.admin ? '<a class="btn sm ghost" href="/why?id=' + encodeURIComponent(m.id) + '">Full trail</a>' : '') + '</div>' : '') + '</div>';
+          (D.admin ? '<a class="btn sm ghost" href="/why?id=' + encodeURIComponent(m.id) + '">Full trail</a><button type="button" class="btn sm ghost" data-wrong="' + esc(m.id) + '">Wrong flag</button>' : '') + '</div>' : '') + '</div>';
       }).join('') + '</section><div id="cd-more">' + (D.admin ? '<div class="cd-load"><i></i><i></i><i></i></div>' : '') + '</div></div>' +
       '<aside class="cd-side">' + (c.link ? '<a class="btn cd-open" target="_blank" rel="noopener" href="' + esc(c.link) + '">Open in ' + src + '</a>' : '') +
       (chat || !c.link ? '<a class="btn cd-open" href="' + esc(grp) + '">See ' + (chat ? 'this chat' : 'everything on this') + '</a>' : '') +
@@ -273,6 +273,14 @@
   board.addEventListener('click', function (e) { var r = e.target.closest('.k-reset'); if (r) { delete ord[oid(r.closest('.kcol').dataset.col)]; saveOrd(); var x = board.scrollLeft; draw(); board.scrollLeft = x; } });
 
   board.addEventListener('click', function (e) { var b = e.target.closest('.kc'); if (b) { last = b; open(b.dataset.k); } });
+  body.addEventListener('click', function (e) {      /* Wrong flag: name and reason, then it leaves the count; the list and the way back are on /wrong */
+    var b = e.target.closest('[data-wrong]'); if (!b) return;
+    var act = b.closest('.cd-act'), f = act.nextElementSibling; if (f && f.className === 'cd-wr') { f.remove(); return; }
+    var me = ''; try { me = localStorage.getItem('ifaMe') || ''; } catch (x) {}
+    act.insertAdjacentHTML('afterend', '<form class="cd-wr" method="post" action="/wrong"><input type="hidden" name="id" value="' + esc(b.dataset.wrong) + '"><select name="by" required aria-label="Your name"><option value="">Your name</option>' +
+      D.team.map(function (n) { return '<option' + (n === me ? ' selected' : '') + '>' + esc(n) + '</option>'; }).join('') + '</select><input name="reason" required minlength="3" maxlength="300" placeholder="Why is it wrong?" aria-label="Reason"><button class="btn sm">Mark as wrong</button></form>');
+    f = act.nextElementSibling; f.addEventListener('submit', function () { try { localStorage.setItem('ifaMe', f.by.value); } catch (x) {} }); (me ? f.reason : f.by).focus();
+  });
   var hov; board.addEventListener('pointerover', function (e) { var b = e.target.closest('.kc'); clearTimeout(hov); if (b && D.admin && !drag) hov = setTimeout(function () { get(K[b.dataset.k]); }, 90); });
   dlg.addEventListener('click', function (e) { var x = e.target.closest('[data-x]'); if (x) x.dataset.x === 'close' ? close() : step(x.dataset.x === 'next' ? 1 : -1); });
   dlg.addEventListener('cancel', function (e) { e.preventDefault(); close(); });

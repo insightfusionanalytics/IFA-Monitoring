@@ -200,7 +200,7 @@ def checks(d, what, PLAT, LABEL, clean, IST, tparse):
     pdf = Doc("Checks: every open item", f"{now.strftime('%d %b %Y, %H:%M IST')}. Every item the checks found today, counted or not, "
               "grouped by check.", landscape=True)
     rows = sorted(d.rows, key=lambda m: (m["check_no"], m["place"] or "", m["since"] or ""))
-    kinds = {"cleanup": "old backlog", "info": "for the report", "ai_preview": "AI preview"}
+    kinds = {"cleanup": "old backlog", "info": "for the report", "ai_preview": "AI preview", "wrong": "marked as a wrong flag"}
     cur = None
     for m in rows:
         if m["check_no"] != cur:

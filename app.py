@@ -194,6 +194,7 @@ def _page(title, body, user=None, active="", counts=None):
         + nav("/sort", "sort", "tag", "Categories", f'<span class="count">{counts.get("to_sort")}</span>' if counts.get("to_sort") else "")
         + nav("/team", "team", "list", "Team today")
         + nav("/coverage", "coverage", "eye", "What we read")
+        + nav("/wrong", "wrong", "alert", "Wrong flags")
         + '<div class="nav-label">Development</div>'
         + nav("/checks", "checks", "list", "Checks", '<span class="devtag">DEV</span>')
         + '</nav><div class="side-foot"><div class="health">'
@@ -360,6 +361,10 @@ def nd_numbers(d):
     con.close()
     allmain = not_done_rows(d); back = [m for m in d.rows if m.get("kind") == "cleanup"]
     for m in allmain + back: m["category"] = getcat(m)
+    one = {}                                              # 28 Dec: one card has one category, so the list, the board and Todoist count it once
+    for m in allmain + back:
+        if m["category"] != "Unsorted": one.setdefault(board_key(m), m["category"])
+    for m in allmain + back: m["category"] = one.get(board_key(m), "Unsorted")
     waiting = len({m["place"] for m in allmain if m["check_no"] in (5, 10, 13, 19)})
     mins = int((datetime.now(timezone.utc) - coverage._t(d.rr["at"])).total_seconds() // 60) if d.rr else None
     return allmain, back, waiting, closed, "never" if mins is None else f"{mins} min ago" if mins < 120 else f"{mins // 60} h ago"
@@ -480,7 +485,7 @@ def not_done_board(user, role):
     allmain, back, waiting, closed, when = nd_numbers(d)
     set_persons(allmain + back)
     cards = board_cards(allmain, dupcards) + board_cards(back, dupcards, old=True)
-    data = {"cards": cards, "cats": list(categorize.CATEGORIES), "checked": checked, "plat": PLAT, "admin": role == "admin", "none": __import__("v1").NO_OWNER}
+    data = {"cards": cards, "cats": list(categorize.CATEGORIES), "checked": checked, "plat": PLAT, "admin": role == "admin", "team": TEAM_NAMES, "none": __import__("v1").NO_OWNER}
     js = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c").replace("&", "\\u0026")
     opt = lambda vs: "".join(f'<option value="{E(v)}">{E(t)}</option>' for v, t in vs)
     cats = [c for c in dict.fromkeys(data["cats"] + sorted({m["category"] for m in allmain})) if any(m["category"] == c for m in allmain + back)]
@@ -1166,7 +1171,7 @@ def why_page(user, mid):
     status = ("Counted as not done" if kind == "miss" and not m.get("dup_of") else
               "Not counted: the same client is already counted by another check" if m.get("dup_of") else
               {"cleanup": "Not counted: old backlog (late before 1 Dec or before switch-on), listed once for cleanup",
-               "info": "Not counted: listed for the report only"}.get(kind, kind))
+               "info": "Not counted: listed for the report only", "wrong": "Not counted: a person marked this flag as wrong"}.get(kind, kind))
     step = lambda n, t_, body: (f'<div class="wy-step"><div class="wy-n">{n}</div><div class="wy-b"><h3>{t_}</h3>{body}</div></div>')
     kv = lambda rows_: '<dl class="wy-kv">' + "".join(f'<dt>{E(k)}</dt><dd>{v}</dd>' for k, v in rows_ if v not in (None, "")) + '</dl>'
     srclink = (f'<a href="{E(m["link"])}" target="_blank" rel="noopener">{E(m["link"])}</a>' if m.get("link") else "")
@@ -1246,7 +1251,7 @@ def v1_csv(what="items"):
         for m in sorted(d.rows, key=lambda m: (m["check_no"], m["place"] or "", m["since"] or "")):
             kind = m.get("kind") or "miss"
             counted = ("yes" if kind == "miss" and not m.get("dup_of") else "no, same client already counted" if m.get("dup_of")
-                       else {"cleanup": "no, old backlog", "info": "no, for the report", "ai_preview": "no, AI preview"}.get(kind, "no"))
+                       else {"cleanup": "no, old backlog", "info": "no, for the report", "ai_preview": "no, AI preview", "wrong": "no, marked as wrong"}.get(kind, "no"))
             since = coverage._t(m["since"])
             w.writerow([v1.LABEL(m["check_no"]), ALL.get(m["check_no"], ("", ""))[1], counted, PLAT.get(m["platform"], m["platform"]),
                         m["place"], m["title"], m["owner"], since.astimezone(IST).strftime("%Y-%m-%d %H:%M") if since else "",
@@ -1460,7 +1465,7 @@ def dev_rows(plat="all", no="all", res="all", cat="all", q=""):
         cat_ = getcat({"platform": r["platform"], "place": place})
         item_title, why = (r["detail"] or "").split("|", 1) if r["item"] and "|" in (r["detail"] or "") else ("", r["detail"] or "")
         if r["item"] and not item_title: item_title = titles.get(r["item"], "")
-        result = {"ok": "Done", "done": "Done (in Completed)", "not done": "Not done", "old": "Old backlog"}.get(r["result"], r["result"])
+        result = {"ok": "Done", "done": "Done (in Completed)", "not done": "Not done", "old": "Old backlog", "wrong flag": "Wrong flag (marked by a person)"}.get(r["result"], r["result"])
         m = miss_by.get(r["miss_id"]) if r["miss_id"] else None
         rows.append({"num": r["num"] or "", "nth": r["nth"] or 1, "platform": r["platform"], "plat_name": PLAT.get(r["platform"], r["platform"]), "category": cat_, "place": place,
                      "item": item_title, "item_id": r["item"] or "", "check_no": r["check_no"],
@@ -1532,6 +1537,30 @@ def devchecks_page(user, plat, no, res, cat, q):
     if not sel: out.append('<tr><td colspan="7"><div class="empty">No checks match.</div></td></tr>')
     out.append('</tbody></table></div></div><p class="mut small">The older rule log (before the V1 checks) is still at <a href="/checks?src=rules">/checks?src=rules</a>.</p>')
     return page("Developer checks", "".join(out), user, "checks")
+
+TEAM_NAMES = ["Mohanapriya Balachandran", "Sambhavi Sabesan", "Anmol Pathak", "Ajinkya Dhumal", "Chirag Pandya", "Temi Oresanya"]
+
+def wrong_page(user, role, note=""):
+    """28 Dec: every flag a person marked as wrong, with who and why, and a way back. Nothing disappears without a trace."""
+    import commands
+    con = db(); commands.setup(con); con.commit()
+    rows = [dict(r) for r in con.execute("SELECT w.*, m.closed_at, m.kind AS now_ FROM v1_wrong w LEFT JOIN v1_misses m ON m.id=w.miss_id ORDER BY w.at DESC")]
+    hist = [dict(r) for r in con.execute("SELECT * FROM cmd_log ORDER BY id DESC LIMIT 60")]; con.close()
+    opts = '<option value="">Your name</option>' + "".join(f"<option>{E(n)}</option>" for n in TEAM_NAMES)
+    f = lambda t_: coverage._t(t_.replace(" ", "T") + "Z").astimezone(IST).strftime("%d %b, %H:%M")
+    live = [r for r in rows if not r["undone_at"]]
+    out = [f'<div class="head"><div><h1>Wrong flags</h1><p>Flags a person marked as wrong. They are not counted on the dashboard or on Todoist. If a different problem is found on the same place, it counts again.</p></div></div>']
+    if note: out.append(f'<div class="ck-info">{ICON["alert"]}<div>{E(note)}</div></div>')
+    out.append(f'<section class="card wr-c"><h2 class="wr-h">Marked as wrong <span class="count">{len(live)}</span></h2>')
+    if live:
+        out.append('<div class="cv-scroll"><table class="cv-tbl"><thead><tr><th>Check</th><th>The flag</th><th>Reason</th><th>Marked by</th><th></th></tr></thead><tbody>' + "".join(
+            f'<tr><td class="nowrap"><b>{E(r["cid"])}</b></td><td>{E(r["title"])}<div class="cv-sub">{E(r["place"])}</div></td><td>{E(r["reason"])}</td><td>{E(r["who"])}<div class="cv-sub">{f(r["at"])}, {E(r["via"])}</div></td>'
+            f'<td>' + (f'<form method="post" action="/wrong" class="wr-f"><input type="hidden" name="undo" value="{E(r["miss_id"])}"><select name="by" required aria-label="Your name">{opts}</select><button class="btn sm ghost">Count it again</button></form>' if r["now_"] == "wrong" and not r["closed_at"] else '<span class="mut small">no longer found</span>') + '</td></tr>' for r in live) + '</tbody></table></div>')
+    else: out.append('<p class="mut">None. On a card, press “Wrong flag” next to a miss, or send it to the Telegram bot.</p>')
+    out.append('</section><section class="card wr-c"><h2 class="wr-h">Changes made from Telegram</h2>')
+    out.append('<div class="cv-scroll"><table class="cv-tbl"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>' + "".join(
+        f'<tr><td class="nowrap">{f(h["at"])}</td><td class="nowrap">{E(h["who"])}</td><td>{E(html.unescape(re.sub(r"<[^>]+>", "", h["what"])))}{" <span class=mut>(taken back)</span>" if h["undone_at"] else ""}</td></tr>' for h in hist) + '</tbody></table></div>' if hist else '<p class="mut">None yet.</p>')
+    return page("Wrong flags", "".join(out) + "</section>", user, "wrong")
 
 def number_rows(rows):
     """Every numbered group, client, room and task, with what is checked on it."""
@@ -1863,6 +1892,8 @@ class H(BaseHTTPRequestHandler):
                 d = v1_data()
                 body, fn = pdfreport.checks(d, what, PLAT, d.v1.LABEL, clean, IST, coverage._t), f"ifa-checks-{'per-check' if what == 'summary' else 'all-items'}-{day}.pdf"
             return self.send(200, body, "application/pdf", {"Content-Disposition": f'attachment; filename="{fn}"'})
+        if url.path == "/wrong":
+            return self.send(200, wrong_page(u, role, q.get("m", "")))
         if url.path == "/checks.xlsx":
             day = datetime.now(IST).strftime("%Y-%m-%d")
             body = devchecks_xlsx(q.get("p", "all")[:12], q.get("c", "all")[:8], q.get("r", "all")[:10], q.get("cat", "all")[:40], q.get("q", "").strip()[:80])
@@ -1912,6 +1943,20 @@ class H(BaseHTTPRequestHandler):
         u, role = self.user()
         if not u:
             return self.redirect("/login")
+        if path == "/wrong" and role == "admin":
+            import commands
+            con = db(); commands.setup(con); note = ""
+            who_ = f.get("by") if f.get("by") in TEAM_NAMES else None; why = (f.get("reason") or "").strip()[:300]
+            try:
+                if f.get("undo"):
+                    if not who_: raise commands.Say("Please choose your name.")
+                    commands.unmark(con, f["undo"]); con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (who_, "wrong flag taken back", f["undo"]))
+                elif not who_ or len(why) < 3: raise commands.Say("Please choose your name and write a reason.")
+                else:
+                    m_ = commands.mark_wrong(con, f.get("id", ""), who_, why, "dashboard"); con.execute("INSERT INTO audit(username,action,detail) VALUES(?,?,?)", (who_, "wrong flag", f"{m_['num']} {m_['title']}: {why}"[:400]))
+            except commands.Say as s_: note = str(s_)
+            con.commit(); con.close()
+            return self.redirect("/wrong" + ("?m=" + urllib.parse.quote(note) if note else ""))
         if path == "/place_cat" and role == "admin":
             p, k, cat, proj = f.get("platform"), f.get("key"), f.get("category"), (f.get("project") or "").strip()[:80]
             if cat in categorize.CATEGORIES:

@@ -98,7 +98,7 @@ def upsert_place(con, platform, key, name, auto_kind, last_activity=None, info=N
         (platform, str(key), name, auto_kind, json.dumps(info or {}), now_iso(), last_activity))
 
 _SECRET = re.compile(r"\b(pass\w*|pwd|passcode|otp|secret|api ?key|token)(\s*(is)?\s*[:=\-|]\s*)\S+", re.I)
-_LONG = re.compile(r"\b(?=\w*\d)(?=\w*[A-Za-z])[\w!#$%^&*.+=-]{24,}\b")
+_LONG = re.compile(r"\b(?!room_[0-9a-f]+\b)(?=\w*\d)(?=\w*[A-Za-z])[\w!#$%^&*.+=-]{24,}\b")
 
 def mask(t):
     """Blank obvious passwords and keys; keep everything else as written."""

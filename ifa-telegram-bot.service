@@ -1,0 +1,13 @@
+[Unit]
+Description=IFA monitoring bot: saves Telegram group messages and answers commands in private chats
+After=network-online.target
+[Service]
+User=ifa-monitor
+EnvironmentFile=/etc/ifa-monitor.env
+WorkingDirectory=/opt/ifa-collector
+ExecStart=/usr/bin/python3 /opt/ifa-collector/telegram_bot.py
+Restart=always
+RestartSec=10
+MemoryMax=150M
+[Install]
+WantedBy=multi-user.target

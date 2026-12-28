@@ -18,6 +18,7 @@ class Numbers:
     def __init__(self, con):
         self.con = con
         con.execute("CREATE TABLE IF NOT EXISTS numbers(kind TEXT, no INTEGER, key TEXT, name TEXT, given_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(kind, no), UNIQUE(kind, key))")
+        if "card_id" not in [r[1] for r in con.execute("PRAGMA table_info(numbers)")]: con.execute("ALTER TABLE numbers ADD COLUMN card_id TEXT")
         self.have = {(r[0], r[1]): r[2] for r in con.execute("SELECT kind, key, no FROM numbers")}
         self.last = {}
         for (k, _), n in self.have.items(): self.last[k] = max(n, self.last.get(k, 0))

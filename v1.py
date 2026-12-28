@@ -253,35 +253,72 @@ def load(con, S):
         if r["checked"]: continue
         sname = sec.get(r["section_id"], "")
         if (r["content"] or "").startswith("*") or re.search(r"reference|recurring", sname, re.I): continue
+        if TEST_CARD.match(r["content"] or ""): continue                  # 28 Dec: "test 3", "TEST client, delete me" are not clients
         r["section"] = sname
         r["stage"] = ("active" if re.search(r"active", sname, re.I) else
                       "closed" if re.search(r"lost|disqualified|delivered|dormant", sname, re.I) else "lead")
         desc = r.get("description") or ""
-        r["wa_line"] = (re.search(r"^\W*whatsapp\W*:\s*(.+)$", desc, re.I | re.M) or [None, ""])[1].strip()
+        # 28 Dec: a client can have several chats, one "WhatsApp: <chat name>" line each; every line counts, and so do the Upwork rooms on the card
+        lines = re.findall(r"^\W*whatsapp(?: group| chat| link)?\W*[:\u2013\u2014-]\s*(.+)$", desc, re.I | re.M)
+        lines = [(re.match(r"\[([^\]]+)\]\(", x.strip()) or [None, x])[1].strip() for x in lines]
+        r["wa_lines"] = [x for x in dict.fromkeys(lines) if x and not re.match(r"^\W*missing\W*$", x, re.I)]
+        r["wa_line"] = " / ".join(r["wa_lines"])
+        r["rooms"] = set(re.findall(r"room_[0-9a-f]+", desc))
+        r["phones"] = {digits(x)[-10:] for x in re.findall(r"\+?\d[\d ()\-\u2010-\u2015]{8,}\d", " ".join(re.findall(r"^\W*whatsapp.*$", desc, re.I | re.M))) if 10 <= len(digits(x)) <= 13}
         r["key"] = client_name(re.sub(r"^\(([^)]*)\).*", r"\1", r["content"] or ""))
         own = re.search(r"^\W*owner\W*:\s*([A-Za-z]+)", desc, re.I | re.M)
         labs = [l[6:] for l in json.loads(r.get("labels") or "[]") if l.lower().startswith("owner-")]
         r["owner"] = c.users.get(str(r["responsible_uid"])) if r["responsible_uid"] and str(r["responsible_uid"]) != SHARED_UID else None
         c.cards.append(r)
-    c.card_by_key = {}
-    for r in c.cards:
-        c.card_by_key.setdefault(r["key"], r)
-        if r["wa_line"]: c.card_by_key.setdefault("wa:" + norm(r["wa_line"]), r)
+    index_cards(c)
     return c
 
-def card_for(c, name, wa_key=None):
-    if wa_key and ("wa:" + norm(c.wa_names.get(wa_key, ""))) in c.card_by_key:
-        return c.card_by_key["wa:" + norm(c.wa_names[wa_key])]
-    if ("wa:" + norm(name)) in c.card_by_key: return c.card_by_key["wa:" + norm(name)]
-    # 23 Dec audit (core-12, aicats-11): a first name alone is not the same client. A person's name with a surname matches a CRM
-    # card only when the card names that person in full; group names ("IFA - Client - Bot - Arlo - Crypto") keep the name match.
+TEST_CARD = re.compile(r"^\W*test(\s+(client|card|lead)\b.*|\s*\d*)\W*$", re.I)
+
+def index_cards(c):
+    c.card_by_key, c.cards_named = {}, {}
+    for r in c.cards:
+        c.cards_named.setdefault(r["key"], []).append(r)
+        for x in r["wa_lines"]:
+            if not re.match(r"^\W*none\W*$", x, re.I): c.card_by_key.setdefault("wa:" + norm(x), r)
+        for x in r["rooms"]: c.card_by_key.setdefault("room:" + x, r)
+        for x in r["phones"]: c.card_by_key.setdefault("tel:" + x, r)
+
+def person_words(name):
+    """The person in a chat name: 'IFA - Backtesting - Nadia Berg' -> [nadia, berg]; one word when only a first name is written."""
     k = client_name(name)
-    card = c.card_by_key.get(k) if k else None
-    if card and " - " not in (name or ""):
-        words = [w.lower() for w in re.findall(r"[A-Za-z][A-Za-z']+", name or "") if w.lower() not in STOP]
-        text = ((card.get("content") or "") + " " + (card.get("wa_line") or "") + " " + (card.get("description") or "")).lower()
-        if len(words) >= 2 and not all(re.search(rf"\b{re.escape(w)}\b", text) for w in words[:2]): return None
-    return card
+    for p in reversed(re.split(r"\s+[-\u2013\u2014]\s+|\s*\|\s*", name or "")):
+        w = [x.lower().strip(".'") for x in re.findall(r"[A-Za-z][A-Za-z.']*", p) if x.lower().strip(".") not in STOP]
+        if k and k in w: return w[w.index(k):]
+    return [k] if k else []
+
+def candidates(c, name):
+    """CRM cards with the same first name whose surname does not say it is somebody else."""
+    want = person_words(name); out = []
+    for r in c.cards_named.get(client_name(name), []) if want else []:
+        text = " ".join([r.get("content") or "", r.get("wa_line") or "", r.get("description") or ""]).lower()
+        have = person_words(r["content"])          # "Nadia B." and "Nadia Berg" can be one person, "Otto Lang" and "Otto Kern" can not
+        if len(want) >= 2 and len(want[1]) == 1:
+            if len(have) >= 2 and have[1][0] != want[1]: continue
+        elif len(want) >= 2 and not re.search(rf"\b{re.escape(want[1])}\b", text):
+            if len(have) < 2 or not (len(have[1]) == 1 and want[1].startswith(have[1])): continue
+        out.append(r)
+    return out
+
+def no_card_why(c, name, line=None):
+    line = line or f"WhatsApp: {name}"; n = [r["content"] for r in candidates(c, name)]
+    if len(n) > 1: return f"{len(n)} CRM cards could be this client ({', '.join(n[:4])}). Write “{line}” on the right card"
+    return f"No CRM card lists this chat or matches “{' '.join(person_words(name)) or name}”. If the card exists, write “{line}” on it (one line for each chat)"
+
+def card_for(c, name, wa_key=None, room=None):
+    """The client's CRM card. First what is written on the card (Upwork room, every WhatsApp line, WhatsApp number), then the name;
+    a name that fits several cards, or somebody else's surname, is no match."""
+    names = [name] + ([c.wa_names.get(wa_key, "")] if wa_key else [])
+    for k in ([f"room:{room}"] if room else []) + ["wa:" + norm(n) for n in reversed(names) if n] + ["tel:" + digits(n)[-10:] for n in names if len(digits(n)) >= 10]:
+        if k in c.card_by_key: return c.card_by_key[k]
+    got = candidates(c, name)
+    exact = [r for r in got if norm(r["content"]) == norm(name)]
+    return exact[0] if exact else got[0] if len(got) == 1 else None
 
 TIDY = {"chiragp": "Chirag Pandya", "oresanyatemi": "Temi Oresanya"}      # Todoist display names that are not the real name
 NO_OWNER = "Needs an owner"
@@ -498,29 +535,35 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
         if cd: plog("whatsapp", key, name, 4, None, f"CRM card: {cd['content']} ({cd['section']})")
         if cd or (first and hrs(c.now, first) < lim): continue
         if key in new and key not in c.new_since_switch_on: continue      # an older unsorted chat gets the reply rule, not the new-lead rule
-        out.append(M(4, "crm", name, (key,), "Lead not in the CRM", f"No card in CRM Workflow matches “{client_name(name)}”"
-                     " (by name, or a “WhatsApp: <chat name>” line on a card)", cm, iso(first) if first else MONITOR_START + "T00:00:00Z",
+        out.append(M(4, "crm", name, (key,), "Lead not in the CRM", no_card_why(c, name), cm, iso(first) if first else MONITOR_START + "T00:00:00Z",
                      crm_link, client=client_name(name)))
     counted[4] = (len(sales), f"{len(sales)} WhatsApp sales chats matched against {len(c.cards)} CRM cards")
     # 14: every old client / dead lead has a CRM card with a follow-up date at most 30 days ahead; a passed date counts daily
     limit = (c.now.astimezone(IST) + timedelta(days=fdays)).strftime("%Y-%m-%d")
+    seen = {}
     for name in c.old_clients:
         card = card_for(c, name)
+        # 28 Dec: the CRM stage decides who is an old client, not the labels list alone (a lead that came back is not old: checks 16 and 17 follow him)
+        if card and card["stage"] != "closed":
+            plog("crm", name, name, 14, None, f"Not an old client now: CRM card “{card['content']}” is in {card['section']}, so the lead checks follow it"); continue
+        if card and card["id"] in seen:      # his group and his private chat are one client: one card, one flag
+            plog("crm", name, name, 14, None, f"Same CRM card as “{seen[card['id']]}” (“{card['content']}”): checked once, there"); continue
+        if card: seen[card["id"]] = name
         if card and card["due_date"] and c.today <= card["due_date"][:10] <= limit:
             plog("crm", name, name, 14, None, f"CRM card “{card['content']}” has a follow-up date {card['due_date'][:10]} within {fdays} days"); continue
-        why = ("No CRM card" if not card else "CRM card has no follow-up date" if not card["due_date"] else
+        why = (no_card_why(c, name) if not card else "CRM card has no follow-up date" if not card["due_date"] else
                f"Follow-up date {card['due_date'][:10]} has passed" if card["due_date"][:10] < c.today else
                f"Follow-up date {card['due_date'][:10]} is more than {fdays} days ahead")
-        out.append(M(14, "crm", name, (name,), f"Old client: {why.lower()}", why + (f" (card “{card['content']}”)" if card else ""),
+        out.append(M(14, "crm", name, (name,), "Old client: no crm card" if not card else f"Old client: {why.lower()}", why + (f" (card “{card['content']}”)" if card else ""),
                      cm, MONITOR_START + "T00:00:00Z", link(card["id"]) if card else crm_link, client=client_name(name)))
         plog("crm", name, name, 14, out[-1], "")
     counted[14] = (len(c.old_clients), f"{len(c.old_clients)} old clients (Client Completed or Client Lost in the old clients list)")
     # 15 and 17: client cards
     wa_keys = {client_name(n) for n in c.wa_names.values()} - {""}
-    wa_norms = {norm(n) for n in c.wa_names.values()}
+    wa_norms = {norm(n) for n in c.wa_names.values()}; wa_tel = {digits(n)[-10:] for n in c.wa_names.values() if len(digits(n)) >= 10}
     live = [r for r in c.cards if r["stage"] in ("active", "lead")]
     for r in live:
-        has_wa = (r["wa_line"] and (norm(r["wa_line"]) in wa_norms or re.match(r"^\W*none\W*$", r["wa_line"], re.I))) or r["key"] in wa_keys
+        has_wa = any(norm(x) in wa_norms or re.match(r"^\W*none\W*$", x, re.I) for x in r["wa_lines"]) or bool(r["phones"] & wa_tel) or r["key"] in wa_keys
         if not has_wa:
             out.append(M(15, "crm", r["content"], (r["id"],), "Client card has no WhatsApp chat we can read",
                          f"No WhatsApp chat matches “{r['key']}” and the card has no “WhatsApp: <chat name>” (or “WhatsApp: none”) line",
@@ -552,29 +595,30 @@ def crm_checks(con, c, out, counted, proj, sales, up_rooms):
     n18 = 0
     for plat, key, name in proj:
         n18 += 1
-        cd = card_for(c, name, key if plat == "whatsapp" else None)
-        plog(plat, key, name, 18, None if cd else {"title": "No card in the CRM", "detail": f"no CRM Workflow card matches {client_name(name)}"},
+        cd = card_for(c, name, key if plat == "whatsapp" else None, key if plat == "upwork" else None)
+        plog(plat, key, name, 18, None if cd else {"title": "No card in the CRM", "detail": no_card_why(c, name)},
              f"CRM card: {cd['content']} ({cd['section']})" if cd else "")
         if cd: continue
-        out.append(M(18, "crm", name, (key,), "Client chat has no card in the CRM", f"No card in CRM Workflow matches “{client_name(name)}”",
+        out.append(M(18, "crm", name, (key,), "Client chat has no card in the CRM", no_card_why(c, name),
                      cm, MONITOR_START + "T00:00:00Z", crm_link, client=client_name(name)))
     n22 = 0
     for room, info, active in up_rooms:
         new = (info["first"] or "") >= MONITOR_START
         if not (active or new): continue
-        if card_for(c, info["name"]): continue
+        if card_for(c, info["name"], room=room): continue
+        why22 = no_card_why(c, info["name"], "Room: <link of the Upwork room>")
         first = t(info["first"]) if info["first"] else None
         if new:
             n22 += 1
             if first and hrs(c.now, first) < lim: continue
             out.append(M(22, "crm", info["name"], (room,), "New Upwork lead not in the CRM",
-                         f"Room opened {fmt(first) if first else '?'} IST" + (f" · {info['topic']}" if info["topic"] else ""),
+                         f"Room opened {fmt(first) if first else '?'} IST" + (f" · {info['topic']}" if info["topic"] else "") + ". " + why22,
                          cm, iso(first) if first else MONITOR_START + "T00:00:00Z", f"https://www.upwork.com/ab/messages/rooms/{room}",
                          client=client_name(info["name"])))
         else:
             n18 += 1
             out.append(M(18, "crm", info["name"], (room,), "Active Upwork client has no card in the CRM",
-                         "Messages since 1 Dec, but no card in CRM Workflow matches this name", cm, MONITOR_START + "T00:00:00Z",
+                         "Messages since 1 Dec. " + no_card_why(c, info["name"], "Room: <link of the Upwork room>"), cm, MONITOR_START + "T00:00:00Z",
                          f"https://www.upwork.com/ab/messages/rooms/{room}", client=client_name(info["name"])))
     counted[18] = (n18, "Project chats and older active Upwork client rooms checked against CRM Workflow")
     counted[22] = (n22, "Upwork rooms opened since 1 Dec (invitations and offers need extra access)")
@@ -957,12 +1001,20 @@ def main():
             if row: row[7] = x["id"]
             else: PLOG.append([x["platform"], x["place"] or "", x["place"] or "", x["check_no"], res, f"{x['title']}. {x['detail'] or ''}", tid, x["id"]])
             have.add(x["id"])
-        import numbering
+        import commands, numbering
+        commands.apply_wrong(con, out, PLOG)       # 28 Dec: flags a person marked as wrong
         numbering.number_all(con, PLOG, out)       # 27 Dec: W003, T0123 ... and one ID for every check on them
         con.execute("DELETE FROM v1_place_log")
         con.executemany("INSERT INTO v1_place_log(platform,key,place,check_no,result,detail,item,miss_id,num,nth,at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                         [tuple(p) + (n,) for p in PLOG])
         con.executemany("UPDATE v1_misses SET num=?, nth=? WHERE id=?", [(x["num"], x["nth"], x["id"]) for x in out])
+        con.executemany("UPDATE v1_misses SET kind=? WHERE id=?", [(x["kind"], x["id"]) for x in out if x["kind"] == "wrong"])
+        # the CRM card behind each client number, so "W045 date 5 Jan" finds it
+        P = {("W", k): n_ for k, n_ in c.wa_names.items()} | {(numbering.KIND[r[0]], r[1]): r[2] for r in con.execute("SELECT platform, key, name FROM places WHERE platform IN ('telegram','upwork')")}
+        for kind, no, key, nm in con.execute("SELECT kind, no, key, name FROM numbers WHERE kind IN ('W','G','U','C')").fetchall():
+            if kind == "C" and not key.startswith("name:"): continue
+            nm = P.get((kind, key), nm); cd = card_for(c, nm, key if kind == "W" else None, key if kind == "U" else None)
+            con.execute("UPDATE numbers SET card_id=? WHERE kind=? AND no=?", (cd["id"] if cd else None, kind, no))
         con.execute("DELETE FROM v1_checked")
         for k, (cnt, d) in counted.items():
             con.execute("INSERT INTO v1_checked(check_no,checked,note,at) VALUES(?,?,?,?)", (k, cnt, d, n))

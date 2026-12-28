@@ -1015,3 +1015,8 @@ a.rl, a.cd-ck { text-decoration: none; } a.rl:hover, a.cd-ck:hover { text-decora
 .k-ph:first-child { padding-top: 2px; } .k-ph b { font-weight: 500; color: #656c7b; font-variant-numeric: tabular-nums; }
 .k-none { margin: 4px 11px; font-size: 13px; line-height: 1.5; color: #656c7b; }
 @media (min-width: 1100px) { .g5 { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+
+/* 28 Dec: wrong flags */
+.cd-wr { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; } .cd-wr select, .cd-wr input[name=reason], .wr-f select { font: inherit; font-size: 13px; padding: 7px 10px; border: 1px solid #d5d9e4; border-radius: 8px; background: #fff; }
+.cd-wr input[name=reason] { flex: 1 1 220px; min-width: 0; } .wr-f { display: flex; gap: 6px; } .wr-h { font-size: 16px; margin: 0 0 12px; } section.card + section.card { margin-top: 16px; }
+.wr-c { padding: 18px 20px; } .wr-c .cv-scroll { overflow-x: auto; } .wr-c .cv-tbl td:first-child, .wr-c .cv-tbl th:first-child { padding-left: 0; } .cd-wr select { flex: 0 1 190px; width: auto; }

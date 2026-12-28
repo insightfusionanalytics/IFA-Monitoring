@@ -97,8 +97,10 @@ def test_dedupe_merges_only_the_same_item():
     v1.dedupe([c1, c2]); assert bool(c1["dup_of"]) != bool(c2["dup_of"])
 
 def test_first_name_alone_is_not_a_crm_card():
-    c = v1.Ctx(); c.wa_names = {}; c.card_by_key = {"arlo": {"content": "(Arlo) Crypto bot build"}}
-    assert v1.card_for(c, "Arlo Brandt") is None
+    c = v1.Ctx(); c.wa_names = {}; c.card_by_key = {}; c.cards_named = {"arlo": [{"content": "(Arlo) Crypto bot build", "key": "arlo"}]}
+    c.cards_named["arlo"].append({"content": "Arlo Stein", "key": "arlo"})
+    assert v1.card_for(c, "Arlo Brandt") is None and v1.card_for(c, "IFA - Client - Bot Build - Arlo - Crypto") is None      # two people called Arlo
+    c.cards_named["arlo"].pop()
     assert v1.card_for(c, "IFA - Client - Bot Build - Arlo - Crypto") is not None
 
 def test_ai_off_by_default():
@@ -107,10 +109,10 @@ def test_ai_off_by_default():
 def test_no_default_owner_24_dec():
     """24 Dec meeting: a name only when the source names one; otherwise 'Needs an owner', with the reason."""
     c = v1.Ctx(); c.wa_names = {}
-    c.card_by_key = {"arlo": {"content": "(Arlo) Crypto bot build", "owner": None, "section": "Active — Delivery"}}
+    c.card_by_key = {}; c.cards_named = {"arlo": [{"content": "(Arlo) Crypto bot build", "key": "arlo", "owner": None, "section": "Active — Delivery"}]}
     o = v1.owner_of(c, "IFA - Client - Bot Build - Arlo - Crypto")
     assert o == "Needs an owner" and "no assignee" in o.why and "Arlo" in o.why
-    c.card_by_key["arlo"]["owner"] = "Rhea Doer"
+    c.cards_named["arlo"][0]["owner"] = "Rhea Doer"
     o = v1.owner_of(c, "IFA - Client - Bot Build - Arlo - Crypto")
     assert o == "Rhea Doer" and "Assignee of the client's CRM card" in o.why
     o = v1.owner_of(c, "IFA - Client - Other Job - Zed - Stock")

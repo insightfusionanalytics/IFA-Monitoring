@@ -293,7 +293,9 @@ def push(dry=False):
             for c_ in cols[b]:
                 ks = [k for k, v in sorted(want.items(), key=lambda kv: kv[1]["sort"]) if v["board"] == b and v["col"] == c_]
                 now_ = sorted((k for k in ks if tid.get(k) in items), key=lambda k: items[tid[k]].get("child_order") or 0)
-                if now_ != ks: order += [cmd("item_reorder", {"items": [{"id": tid[k], "child_order": i + 1} for i, k in enumerate(ks)]})]
+                # 28 Dec: two cards on the same position count as a wrong order too
+                at_ = [items[tid[k]].get("child_order") or 0 for k in now_]
+                if now_ != ks or len(set(at_)) < len(at_): order += [cmd("item_reorder", {"items": [{"id": tid[k], "child_order": i + 1} for i, k in enumerate(ks)]})]
         if order and not again: send(order); continue
         break
     fails = differ(want, cols, cnt, boards, tid, st)
