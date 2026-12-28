@@ -27,5 +27,5 @@ WhatsApp comes from the Chrome extension (../whatsapp-extension), every 30 min w
 ## Sign-in
 Off for now (OPEN_ACCESS=1 in /etc/ifa-monitor.env). Set it to 0 and restart ifa-collector-ingest to turn sign-in back on.
 - blueprint.py: one ID per rule (PM-TD-02 = Project Management, Check Todoist tasks, rule 2), the same in the Todoist blueprint, on the dashboard, in the Excel and on the Todoist cards. IDs are never renumbered. `--write` puts them in front of the rule names.
-- todoist_push.py: keeps the two boards in "Tasks Not Done" the same as the dashboard, every 5 minutes and after each check run. `--test` compares the page with Todoist card by card; `--test --each` prints every pair.
+- todoist_push.py: keeps the boards in "Tasks Not Done" (one per category, plus Old backlog) the same as the dashboard, every 5 minutes and after each check run. `--test` compares the page with Todoist card by card; `--test --each` prints every pair.
 - numbering.py: a permanent number for everything we check (W003 WhatsApp, G Telegram, U Upwork room, P Todoist project, T Todoist task, C CRM client, M team member) and one ID per check on it: W003-PM-WA-07. Given once in the check run (table `numbers`), never reused; renaming keeps the number.

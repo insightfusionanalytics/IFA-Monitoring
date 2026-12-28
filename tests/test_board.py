@@ -35,19 +35,15 @@ def test_todoist_plan_is_the_dashboard(monkeypatch):
     import todoist_push as T
     c = cards(ROWS(), monkeypatch); monkeypatch.setattr(T, "dashboard", lambda: (c, []))
     want, live, back, cols, cnt = T.plan()
-    assert set(want) == {x["k"] for x in c} and cnt[T.MAIN] == len(c) == app.nd_tasks(ROWS()) and cnt[T.BACKLOG] == 0
+    assert set(want) == {x["k"] for x in c} and cnt["Sales"] == len(c) == app.nd_tasks(ROWS()) and cnt[T.BACKLOG] == 0
     assert sum(v["description"].count("Why is this not done?") for v in want.values()) == 5
-    assert cols[T.MAIN] == ["Sales · WhatsApp", "Sales · Todoist", "Sales · CRM"]
+    assert cols["Sales"] == ["WhatsApp", "Todoist", "CRM"]
+    assert list(cols)[:4] == ["Project Management", "Sales", "Hiring", "Hackathon"] and cols["Hackathon"] == [] and cnt["Hackathon"] == 0       # every category has its board
     assert {tuple(v["labels"]) for v in want.values()} == {("Rhea_Doer",), ("Shared_login",), ("Needs_an_owner",)}
-
-def test_more_than_300_open_a_second_board():
-    import todoist_push as T
-    mk = lambda cat, n: [{"cat": cat, "p": "crm"} for _ in range(n)]
-    assert T.split(mk("Sales", 200) + mk("Hiring", 80)) == {"Sales · CRM": "main", "Hiring · CRM": "main"}
-    assert sorted(set(T.split(mk("Sales", 200) + mk("Hiring", 120)).values())) == ["main", "main2"]
 
 def test_short_column_names_are_the_same_on_both_sides():
     import todoist_push as T, pathlib, re
     js = (pathlib.Path(T.__file__).parent / "static" / "board.js").read_text()
     assert dict(re.findall(r"'([^']+)': '([^']+)'", re.search(r"var SHORT = \{(.*?)\}", js).group(1))) == T.SHORT
-    assert T.column({"cat": "Project Management", "p": "todoist"}) == "PM · Todoist"
+    assert T.column({"cat": "Project Management", "p": "todoist", "old": True}) == "PM · Todoist"
+    assert T.column({"cat": "Project Management", "p": "todoist", "old": False}) == "Todoist"

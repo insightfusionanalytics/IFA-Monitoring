@@ -26,14 +26,13 @@ SITE = os.environ.get("PUBLIC_URL", "https://monitoring.insightfusionanalytics.c
 IST = timezone(timedelta(hours=5, minutes=30))
 FOLDER_NAME = "Tasks Not Done"
 PLAT = {"whatsapp": "WhatsApp", "telegram": "Telegram", "todoist": "Todoist", "upwork": "Upwork", "crm": "CRM"}   # dashboard tab order
-MAIN, BACKLOG = "main", "backlog"
-# Todoist cuts a long column name before the platform, so categories are short here (static/board.js has the same list)
-SHORT = {"Project Management": "PM", "Management Tasks": "Management", "Product Development": "Product", "Finance & Legal": "Finance"}
-MAX_TASKS, MAX_COLS = 290, 20          # Todoist: 300 open tasks and 20 sections per project
+BACKLOG = "backlog"
+SHORT = {"Project Management": "PM", "Management Tasks": "Management", "Product Development": "Product", "Finance & Legal": "Finance"}      # static/board.js has the same list
+MAX_TASKS = 300                        # Todoist: 300 open tasks per project
 
 
 def title(k):
-    return "Old backlog" if k == BACKLOG else "Not done" if k == MAIN else f"Not done, part {k[4:]}"
+    return "Old backlog" if k == BACKLOG else k
 
 
 def call(req):
@@ -114,27 +113,20 @@ def dashboard():
 
 
 def column(c):
-    return f"{SHORT.get(c['cat'], c['cat']) or 'Unsorted'} · {PLAT.get(c['p'], c['p'])}"
+    """Inside a category board a column is a platform. The old backlog is one board, so its columns also name the category."""
+    p = PLAT.get(c["p"], c["p"])
+    return f"{SHORT.get(c['cat'], c['cat']) or 'Unsorted'} · {p}" if c["old"] else p
+
+
+def categories():
+    import categorize
+    return list(categorize.CATEGORIES)
 
 
 def col_order(cards):
-    import categorize
-    cats = list(categorize.CATEGORIES)
-    k = lambda c: (cats.index(c["cat"]) if c["cat"] in cats else 99, c["cat"] or "", list(PLAT).index(c["p"]) if c["p"] in PLAT else 9)
+    cats = categories()
+    k = lambda c: ((cats.index(c["cat"]) if c["cat"] in cats else 99, c["cat"] or "") if c["old"] else (0, ""), list(PLAT).index(c["p"]) if c["p"] in PLAT else 9)
     return [n for n, _ in sorted({column(c): k(c) for c in cards}.items(), key=lambda x: x[1])]
-
-
-def split(live):
-    """Which board each column is on: one board, and more only when Todoist's limits force it."""
-    n = defaultdict(int)
-    for c in live: n[column(c)] += 1
-    out, k, t, cols = {}, 1, 0, 0
-    for col in col_order(live):
-        if n[col] > 300: raise RuntimeError(f"{col} has {n[col]} tasks; Todoist allows 300 on a board")
-        if t and (t + n[col] > MAX_TASKS or cols >= MAX_COLS): k, t, cols = k + 1, 0, 0
-        out[col] = MAIN if k == 1 else f"main{k}"
-        t += n[col]; cols += 1
-    return out
 
 
 def build(c, now=None):
@@ -161,14 +153,15 @@ def build(c, now=None):
 
 def plan(cards=None):
     live, back = ([c for c in cards if not c["old"]], [c for c in cards if c["old"]]) if cards is not None else dashboard()
-    where = split(live)
     want = {}
-    for c in live: want[c["k"]] = {**build(c), "board": where[column(c)]}
+    for c in live: want[c["k"]] = {**build(c), "board": c["cat"] or "Unsorted"}
     for c in back: want[c["k"]] = {**build(c), "board": BACKLOG}
     if len(want) != len(live) + len(back): raise RuntimeError("two dashboard cards share one key")
-    cols = {b: [c for c in col_order(live) if where[c] == b] for b in dict.fromkeys(where.values())} or {MAIN: []}
+    # 28 Dec (Anmol: "everything is gone"): one board per category again, every category shown, also when nothing is open in it
+    cols = {b: col_order([c for c in live if (c["cat"] or "Unsorted") == b]) for b in dict.fromkeys(categories() + sorted({c["cat"] or "Unsorted" for c in live}))}
     cols[BACKLOG] = col_order(back)
     cnt = {b: sum(1 for v in want.values() if v["board"] == b) for b in cols}
+    if max(cnt.values()) > MAX_TASKS: raise RuntimeError(f"a board needs {max(cnt.values())} tasks; Todoist allows {MAX_TASKS}")
     return want, live, back, cols, cnt
 
 
@@ -208,15 +201,16 @@ def push(dry=False):
     st = read(old.values()); projects = st["projects"]; folder = None
     boards = {k: old[k] for k in BOARDS if old.get(k) in projects}
     cmds, new_tmp = [], []
-    # boards of an earlier layout are archived with their cards, not deleted: they can be opened again in Todoist
-    for k, pid in old.items():
-        if k not in BOARDS and pid in projects: cmds.append(cmd("project_archive", {"id": pid}))
+    # boards of an earlier layout: their cards move to the new boards first, then the empty board is archived
+    retire = {k: pid for k, pid in old.items() if k not in BOARDS and pid in projects}
+    # an empty board must not look like finished work when no check runs in that category
+    checked = {r[0] for r in con.execute("SELECT DISTINCT p.category FROM v1_place_log l JOIN places p ON p.platform=l.platform AND p.key=l.key")}
     for k in BOARDS:
         name = f"{title(k)} ({cnt[k]})"
-        desc = (("Every task the IFA monitoring dashboard shows as not done: same tasks, same number. Columns are category · platform. "
+        desc = (((f"{cnt[k]} not done in {k}" if cnt[k] else f"Nothing open in {k}" if k in checked else f"Nothing in {k} is checked yet, so this board is empty; nothing open") + f" right now, the same as on the IFA monitoring dashboard ({len(live)} not done in all categories). Columns are platforms. "
                  "For one column per person: Display > Group by > Label. " if k != BACKLOG else
                  "Old cards from before the checks started, listed once for cleanup. Not counted in Not done. ")
-                + "Rewritten after every check run (every 30 min), so please don't edit here. Red flag: open 3 days or more.")
+                + "Rewritten every 5 minutes, so please don't edit here. Red flag: open 3 days or more.")
         if k in boards:
             p = projects[boards[k]]
             if p["name"] != name or p.get("view_style") != "board" or p.get("description") != desc:
@@ -233,10 +227,10 @@ def push(dry=False):
         share = [e.strip() for e in os.environ.get("TODOIST_PUSH_SHARE", "").split(",") if e.strip()]
         if share and new_tmp: send([cmd("share_project", {"project_id": ids.get(t, t), "email": e}) for t in new_tmp for e in share])
     con.execute("DELETE FROM td_push_board")
-    for k, v in boards.items(): con.execute("INSERT INTO td_push_board(cat, project_id) VALUES(?,?)", (k, v))
-    con.execute("DELETE FROM td_push WHERE project_id NOT IN (%s)" % ",".join("?" * len(boards)), list(boards.values()))
+    for k, v in [*boards.items(), *retire.items()]: con.execute("INSERT INTO td_push_board(cat, project_id) VALUES(?,?)", (k, v))
+    con.execute("DELETE FROM td_push WHERE project_id NOT IN (%s)" % ",".join("?" * (len(boards) + len(retire))), [*boards.values(), *retire.values()])
     con.commit()
-    if new_tmp: st = read(boards.values())
+    if new_tmp: st = read([*boards.values(), *retire.values()])
     mine = set(boards.values())
     items = {i["id"]: i for i in st["items"] if not i.get("checked") and not i.get("is_deleted")}
     have = {r[0]: r[1:] for r in con.execute("SELECT key, task_id, project_id, section, hash FROM td_push")}
@@ -252,7 +246,6 @@ def push(dry=False):
         pid = boards[b]
         for name, sid in list(sections[pid].items()):
             if name not in cols[b]: late.append(cmd("section_delete", {"id": sid})); sections[pid].pop(name)
-        if len(cols[b]) + sum(1 for x in late) > MAX_COLS and late: cmds += late; late = []
         for i, name in enumerate(cols[b]):
             if name not in sections[pid]:
                 t = str(uuid.uuid4()); cmds.append(cmd("section_add", {"name": name, "project_id": pid, "section_order": i + 1}, t))
@@ -283,6 +276,12 @@ def push(dry=False):
     gone = [k for k in have if k not in want]
     for k in gone: con.execute("DELETE FROM td_push WHERE key=?", (k,))
     con.commit()
+    if retire:
+        left = [i for pid in retire.values() for i in rest("tasks", project_id=pid)]
+        if left: raise RuntimeError(f"{len(left)} cards did not move from the old board; it stays open")
+        send([cmd("project_archive", {"id": pid}) for pid in retire.values()])
+        for k in retire: con.execute("DELETE FROM td_push_board WHERE cat=?", (k,))
+        con.commit()
     # 4. order: columns as on the dashboard, oldest first inside a column. Read again: this is also the proof that both sides are the same
     tid = dict(con.execute("SELECT key, task_id FROM td_push").fetchall())
     for again in (False, True):
@@ -360,12 +359,13 @@ def test():
         m = re.search(re.escape(cat.replace("&", "&amp;")) + r" \((\d+)\)", h); n = sum(c["cat"] == cat for c in live)
         if not m or int(m.group(1)) != n: fails.append(f"dashboard category {cat}: list {m and m.group(1)}, board {n}")
     secs = {s["id"]: s["name"] for s in st["sections"]}
+    print("boards: " + ", ".join(f"{title(b)} ({cnt[b]})" for b in cols))
     print(f"{'Column':<34}{'dashboard':>10}{'Todoist':>9}{'same':>7}")
     for b in cols:
         for c in cols[b]:
             n = sum(1 for v in want.values() if v["board"] == b and v["col"] == c)
             t = sum(1 for i in st["items"] if i["project_id"] == boards.get(b) and secs.get(i.get("section_id")) == c)
-            print(f"{('old: ' if b == BACKLOG else '') + c:<34}{n:>10}{t:>9}{good[(b, c)]:>7}")
+            print(f"{('old: ' if b == BACKLOG else b + ' · ') + c:<34}{n:>10}{t:>9}{good[(b, c)]:>7}")
     for name, n, bs in (("Not done", len(live), [b for b in boards if b != BACKLOG]), ("Old backlog", len(back), [BACKLOG])):
         print(f"{name:<34}{n:>10}{sum(1 for i in st['items'] if i['project_id'] in [boards.get(b) for b in bs]):>9}{sum(v for (b, c), v in good.items() if b in bs):>7}")
     if "--each" in sys.argv:

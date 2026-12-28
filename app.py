@@ -259,11 +259,15 @@ def item_html(m):
 
 def v1_category(con):
     """(platform, name) -> category, for the home page category tabs."""
-    cat = {}
-    for p, n, c in con.execute("SELECT platform, name, category FROM places"):
+    cat = {}; rooms = {}
+    for p, n, c, k in con.execute("SELECT platform, name, category, key FROM places"):
         cat[(p, (n or "").strip())] = c or "Unsorted"
+        if p == "upwork": rooms[k] = c or "Unsorted"
     def get(m):
         if m["platform"] == "crm": return "Sales"
+        if m["platform"] == "upwork":            # 28 Dec: the room itself, not its name (one room can be written in two ways)
+            r = re.search(r"/rooms/(room_\w+)", (m["link"] if "link" in m.keys() else "") or "")
+            if r and r.group(1) in rooms: return rooms[r.group(1)]
         return cat.get((m["platform"], (m["place"] or "").strip()), "Unsorted")
     return get
 

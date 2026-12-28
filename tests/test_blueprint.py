@@ -19,10 +19,10 @@ def test_the_id_is_read_and_replaced_cleanly():
 
 
 def mk(n=3):
-    want = {f"k{i}": {"board": "main", "col": "PM · CRM", "content": f"Card {i}", "labels": ["Rhea"], "description": "x", "priority": 1, "sort": (i,)} for i in range(n)}
-    st = {"projects": {"p": {"id": "p", "name": f"Not done ({n})"}}, "sections": [{"id": "s", "project_id": "p", "name": "PM · CRM", "section_order": 1}],
+    want = {f"k{i}": {"board": "Sales", "col": "PM · CRM", "content": f"Card {i}", "labels": ["Rhea"], "description": "x", "priority": 1, "sort": (i,)} for i in range(n)}
+    st = {"projects": {"p": {"id": "p", "name": f"Sales ({n})"}}, "sections": [{"id": "s", "project_id": "p", "name": "PM · CRM", "section_order": 1}],
           "items": [{"id": f"t{i}", "project_id": "p", "section_id": "s", "content": f"Card {i}", "labels": ["Rhea"], "description": "x", "priority": 1, "child_order": i} for i in range(n)]}
-    return want, st, lambda: T.differ(want, {"main": ["PM · CRM"]}, {"main": n}, {"main": "p"}, {f"k{i}": f"t{i}" for i in range(n)}, st)
+    return want, st, lambda: T.differ(want, {"Sales": ["PM · CRM"]}, {"Sales": n}, {"Sales": "p"}, {f"k{i}": f"t{i}" for i in range(n)}, st)
 
 
 def test_the_comparison_finds_every_kind_of_difference():
@@ -30,6 +30,6 @@ def test_the_comparison_finds_every_kind_of_difference():
     for change, word in ((lambda st: st["items"].pop(), "missing"), (lambda st: st["items"].append({**st["items"][0], "id": "new"}), "extra"),
                          (lambda st: st["items"][1].update(content="Other"), "title"), (lambda st: st["items"][1].update(labels=[]), "person"),
                          (lambda st: st["items"][1].update(description="y"), "text"), (lambda st: st["items"][0].update(child_order=9), "order"),
-                         (lambda st: st["items"][0].update(section_id="z"), "column"), (lambda st: st["projects"]["p"].update(name="Not done (2)"), "board name")):
+                         (lambda st: st["items"][0].update(section_id="z"), "column"), (lambda st: st["projects"]["p"].update(name="Sales (2)"), "board name")):
         want, st, go = mk(); change(st)
         assert any(word in f for f in go()), word
