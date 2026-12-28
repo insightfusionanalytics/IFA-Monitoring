@@ -47,6 +47,8 @@ def invite(name, days=7):
 def join(con, tg_id, code):
     h = hashlib.sha256(code.encode()).hexdigest(); r = con.execute("SELECT name, expires FROM cmd_invites WHERE code_hash=?", (h,)).fetchone()
     if not r or r[1] < datetime.now(timezone.utc).isoformat(): raise Say("This link was already used or is too old. Ask Ajinkya for a new one.")
+    me = con.execute("SELECT name FROM cmd_people WHERE tg_id=?", (str(tg_id),)).fetchone()
+    if me and me[0] != r[0]: raise Say(f"This link is for {E(r[0])}. You are already connected as {E(me[0])}, so I did not use it. Please send the link to {E(r[0].split()[0])}.")
     con.execute("DELETE FROM cmd_invites WHERE code_hash=?", (h,))          # one person, one time
     con.execute("INSERT OR REPLACE INTO cmd_people(tg_id, name) VALUES(?,?)", (str(tg_id), r[0]))
     raise Say(f"Hello {E(r[0].split()[0])}, you are connected.\n\n" + HELP)

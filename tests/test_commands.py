@@ -45,6 +45,8 @@ def test_strangers_and_links():
     assert "only for the IFA team" in C.message("99", "W045 date 5 Jan")[0]
     code = C.invite("Sol Vane"); assert "you are connected" in C.message("50", "/start " + code)[0]
     assert "already used" in C.message("51", "/start " + code)[0]          # one person, one time
+    code = C.invite("Nadia Berg"); assert "This link is for Nadia Berg" in C.message("1", "/start " + code)[0]      # a connected person does not use up someone else's link
+    assert "you are connected" in C.message("52", "/start " + code)[0] and "you are connected" not in C.message("1", "/start " + code)[0]
 
 def test_date_and_undo():
     assert "Done" in yes("w45 date 2099-01-05") and CARD["c1"]["due"]["date"] == "2099-01-05"
